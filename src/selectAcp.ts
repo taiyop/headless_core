@@ -1,3 +1,4 @@
+import { closeAcpSession, openAcpSession, type Conversation } from "./conversation.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { Readable, Writable } from "node:stream";
 import type * as acp from "@agentclientprotocol/sdk";
@@ -72,6 +73,7 @@ type AcpModelsState = {
 
 /** Shared ACP runtime for agents using select config options for model and effort. */
 export class SelectAcpRuntime implements PersistentRuntime {
+  capabilities: acp.AgentCapabilities | undefined;
   private readonly exitHandlers = new Set<(error: HeadlessSessionError) => void>();
   private exitError: HeadlessSessionError | undefined;
   private closePromise: Promise<void> | undefined;
@@ -177,6 +179,7 @@ export class SelectAcpRuntime implements PersistentRuntime {
         { cancellationSignal: AbortSignal.timeout(CONTROL_REQUEST_TIMEOUT_MS) }
       );
       runtime = new SelectAcpRuntime(adapter, child, conn, sessionHandlers);
+      runtime.capabilities = initRes.agentCapabilities;
       runtime.authMethodId = adapter.authenticate === false ? undefined : advertisedAuthMethod(initRes);
       await runtime.authenticate();
       return runtime;
@@ -204,6 +207,10 @@ export class SelectAcpRuntime implements PersistentRuntime {
       return;
     }
     this.exitHandlers.add(handler);
+  }
+
+  hasSession(sessionId: string): boolean {
+    return this.sessionHandlers.has(sessionId);
   }
 
   attachSession(sessionId: string, handler: SessionUpdateHandler): void {
@@ -329,7 +336,8 @@ export class SelectAcpSession implements HeadlessSession {
     private readonly runtime: SelectAcpRuntime,
     private readonly ctx: SessionContext,
     private agent: AgentSpec,
-    private readonly releaseLease: () => void
+    private readonly persistSession: boolean,
+    private readonly releaseLease: () => Promise<void>
   ) {
     this.model = normalize(agent.model, DEFAULT_MODEL_ID);
     this.effort = parseRequestedEffort(agent.reasoningEffort);
@@ -345,14 +353,20 @@ export class SelectAcpSession implements HeadlessSession {
     runtime: SelectAcpRuntime,
     ctx: SessionContext,
     agent: AgentSpec,
-    releaseLease: () => void
+    conversation: Conversation,
+    releaseLease: () => Promise<void>
   ): Promise<SelectAcpSession> {
+    let session: SelectAcpSession | undefined;
     try {
-      const session = new SelectAcpSession(runtime, ctx, agent, releaseLease);
-      await session.startAcpSession();
+      session = new SelectAcpSession(runtime, ctx, agent, conversation.persistSession ?? false, releaseLease);
+      await session.startAcpSession(conversation.resumeSessionId);
       return session;
     } catch (cause) {
-      releaseLease();
+      if (session) {
+        await session.close();
+      } else {
+        await releaseLease();
+      }
       throw cause;
     }
   }
@@ -467,7 +481,7 @@ export class SelectAcpSession implements HeadlessSession {
     });
 
     prompt.then(
-      (response) => this.settlePrompt(settlement, response),
+      (response) => this.settlePrompt(settlement, response, sessionId),
       (cause: unknown) =>
         settlement.fail(
           cause instanceof HeadlessSessionError
@@ -488,7 +502,7 @@ export class SelectAcpSession implements HeadlessSession {
     });
 
     void settlement.result.then(
-      (output) => emitSessionProgress(options, this.agent, { state: "completed", partialOutput: output }),
+      (output) => emitSessionProgress(options, this.agent, { state: "completed", partialOutput: output, ...settlement.metadata }),
       (error: unknown) =>
         emitSessionProgress(options, this.agent, {
           state: "failed",
@@ -500,7 +514,7 @@ export class SelectAcpSession implements HeadlessSession {
     return settlement;
   }
 
-  private settlePrompt(settlement: TurnSettlement, response: { stopReason?: string }): void {
+  private settlePrompt(settlement: TurnSettlement, response: { stopReason?: string }, sessionId: string): void {
     if (this.activeTurn !== settlement) {
       return;
     }
@@ -514,7 +528,7 @@ export class SelectAcpSession implements HeadlessSession {
       default:
         // end_turn / max_tokens / max_turn_requests: accumulated chunks are
         // the answer.
-        settlement.complete(this.accumulated);
+        settlement.complete(this.accumulated, { sessionId });
     }
   }
 
@@ -534,14 +548,14 @@ export class SelectAcpSession implements HeadlessSession {
     }
   };
 
-  private async startAcpSession(): Promise<void> {
+  private async startAcpSession(resumeSessionId?: string): Promise<void> {
     let res: {
       sessionId?: string;
       configOptions?: acp.SessionConfigOption[] | null;
       models?: unknown;
     };
     try {
-      res = await this.newSession();
+      res = await this.openSession(resumeSessionId);
     } catch (cause) {
       // A build that advertises authMethods may reject session/new until
       // authenticate runs; the start-time attempt is best-effort, so retry
@@ -549,7 +563,7 @@ export class SelectAcpSession implements HeadlessSession {
       if (!isAuthFailure(cause) || !(await this.runtime.authenticate())) {
         throw cause;
       }
-      res = await this.newSession();
+      res = await this.openSession(resumeSessionId);
     }
     if (!res.sessionId) {
       throw new HeadlessSessionError("PROTOCOL_ERROR", `${this.provider} acp returned no session id`);
@@ -576,12 +590,12 @@ export class SelectAcpSession implements HeadlessSession {
     }
   }
 
-  private async newSession(): Promise<{
+  private async openSession(resumeSessionId?: string): Promise<{
     sessionId?: string;
     configOptions?: acp.SessionConfigOption[] | null;
     models?: unknown;
   }> {
-    return this.runtime.request("session/new", { cwd: this.ctx.cwd, mcpServers: [] });
+    return openAcpSession(this.runtime, this.ctx.cwd, this.persistSession, resumeSessionId);
   }
 
   /**
@@ -735,29 +749,15 @@ export class SelectAcpSession implements HeadlessSession {
   private async releaseAcpSession(): Promise<void> {
     const sessionId = this.sessionId;
     this.sessionId = null;
-    if (!sessionId || !this.runtime.alive) {
-      return;
-    }
-    this.runtime.detachSession(sessionId);
-    // Grok implements session/close; session/delete is the fallback for ACP
-    // agents that only advertise delete.
-    try {
-      await this.runtime.request("session/close", { sessionId });
-      return;
-    } catch {
-      // fall through to session/delete
-    }
-    try {
-      await this.runtime.request("session/delete", { sessionId });
-    } catch {
-      // Releasing must not fail; the session may already be gone.
+    if (sessionId) {
+      await closeAcpSession(this.runtime, sessionId, this.persistSession);
     }
   }
 
-  private releaseLeaseOnce(): void {
+  private async releaseLeaseOnce(): Promise<void> {
     if (!this.released) {
       this.released = true;
-      this.releaseLease();
+      await this.releaseLease();
     }
   }
 

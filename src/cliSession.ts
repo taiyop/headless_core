@@ -1,3 +1,4 @@
+import type { Conversation } from "./conversation.js";
 import { HeadlessSessionError } from "./errors.js";
 import { getAvailableModels } from "./modelAvailability.js";
 import type {
@@ -9,25 +10,25 @@ import type {
   ModelCandidate
 } from "./types.js";
 
-/**
- * A HeadlessSession backed by the one-shot CLI transport.
- *
- * Every run() spawns a fresh CLI process, exactly like headless.run() — there
- * is no conversation continuity, and reset() is a no-op because nothing
- * persists. This exists so callers can use the session API uniformly across
- * providers regardless of transport support.
- */
+/** A session that starts a fresh CLI process for each turn. */
 export class CliSession implements HeadlessSession {
   readonly transport = "cli" as const;
-  readonly id = null;
+  private sessionId: string | null;
 
   private closed = false;
   private busy: Promise<void> = Promise.resolve();
 
   constructor(
     private agent: AgentSpec,
+    private readonly conversation: Conversation,
     private readonly runner: (options: HeadlessRunOptions) => Promise<string>
-  ) {}
+  ) {
+    this.sessionId = conversation.resumeSessionId ?? null;
+  }
+
+  get id(): string | null {
+    return this.sessionId;
+  }
 
   get provider(): string {
     return this.agent.provider;
@@ -44,8 +45,12 @@ export class CliSession implements HeadlessSession {
   }
 
   reset(): Promise<void> {
-    this.assertUsable();
-    return Promise.resolve();
+    const op = this.busy.then(() => {
+      this.assertUsable();
+      this.sessionId = null;
+    });
+    this.busy = op.catch(() => undefined);
+    return op;
   }
 
   async setModel(model: string, reasoningEffort?: Effort | (string & {})): Promise<void> {
@@ -65,7 +70,7 @@ export class CliSession implements HeadlessSession {
 
   close(): Promise<void> {
     this.closed = true;
-    return Promise.resolve();
+    return this.busy;
   }
 
   private async runOnce(options: HeadlessSessionRunOptions): Promise<string> {
@@ -75,7 +80,14 @@ export class CliSession implements HeadlessSession {
       prompt: options.prompt,
       signal: options.signal,
       timeoutMs: options.timeoutMs,
-      onProgress: options.onProgress
+      ...this.conversation,
+      resumeSessionId: this.sessionId ?? undefined,
+      onProgress: this.conversation.persistSession ? (event) => {
+        if (event.state === "completed" && event.sessionId) {
+          this.sessionId = event.sessionId;
+        }
+        return options.onProgress?.(event);
+      } : options.onProgress
     });
   }
 

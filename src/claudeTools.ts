@@ -254,6 +254,12 @@ export class ClaudeStreamConverter {
     return `${this.assistantError ? `${this.assistantError}: ` : ""}${details || `${this.provider} run failed`}`;
   }
 
+  metadata() {
+    return this.result && typeof this.result.session_id === "string" && this.result.session_id
+      ? { sessionId: this.result.session_id }
+      : {};
+  }
+
   /** The final output once the `result` message arrived; streamed text when it carries none. */
   output(): string | undefined {
     if (!this.result) {

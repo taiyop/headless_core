@@ -15,6 +15,9 @@ export class ModelAvailabilityError extends Error {
 }
 
 export type HeadlessSessionErrorCode =
+  | "INVALID_SESSION_OPTIONS"
+  | "UNSUPPORTED_SESSION_RESUME"
+  | "SESSION_ALREADY_OPEN"
   | "UNSUPPORTED_TRANSPORT"
   | "RUNTIME_START_FAILED"
   | "PROTOCOL_ERROR"

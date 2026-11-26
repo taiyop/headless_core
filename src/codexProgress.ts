@@ -79,9 +79,13 @@ export class CodexExecConverter {
   private lastError: string | undefined;
   private failed: string | undefined;
   private completed = false;
+  private sessionId: string | undefined;
 
   convert(message: Record<string, unknown>): ProgressUpdate[] {
     switch (message.type) {
+      case "thread.started":
+        this.sessionId = typeof message.thread_id === "string" ? message.thread_id : undefined;
+        return [];
       case "item.started":
       case "item.updated":
       case "item.completed":
@@ -106,6 +110,10 @@ export class CodexExecConverter {
 
   output(): string | undefined {
     return this.completed ? (this.lastMessage ?? "").trim() : undefined;
+  }
+
+  metadata() {
+    return this.sessionId ? { sessionId: this.sessionId } : {};
   }
 
   private item(type: string, item: Record<string, unknown>): ProgressUpdate[] {

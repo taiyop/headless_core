@@ -32,7 +32,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
       closed: false
     };
     fake.queries.push(record);
-    const sessionId = options.sessionId as string;
+    const sessionId = (options.resume ?? options.sessionId) as string;
     let interrupted: (() => void) | undefined;
 
     async function* messages() {
@@ -177,6 +177,29 @@ describe("claude sdk sessions", () => {
       persistSession: false,
       model: "haiku"
     });
+  });
+
+  it("resumes a persisted query with its native id", async () => {
+    const options = {
+      agent: { provider: "claude", transport: "sdk" as const, sandbox: "workspace-write" as const, writableDirs: ["extra"] },
+      env: { JOB_ID: "sdk-job" }
+    };
+    const first = await headless.createSession({ ...options, persistSession: true });
+    const sessionId = first.id!;
+    await first.run({ prompt: "first" });
+    await first.close();
+
+    const events: ProgressEvent[] = [];
+    await expect(headless.run({
+      ...options, resumeSessionId: sessionId, prompt: "again", onProgress: (event) => void events.push(event)
+    })).resolves.toBe("echo:again");
+    expect(fake.queries[0]!.options).toMatchObject({ persistSession: true, sessionId });
+    expect(fake.queries[1]!.options).toMatchObject({
+      persistSession: true, resume: sessionId, env: { JOB_ID: "sdk-job" },
+      permissionMode: "acceptEdits", sandbox: { enabled: true, allowUnsandboxedCommands: false }
+    });
+    expect(fake.queries[1]!.options.sessionId).toBeUndefined();
+    expect(events.at(-1)).toMatchObject({ state: "completed", sessionId });
   });
 
   it("keeps one query across turns and replaces it on reset()", async () => {

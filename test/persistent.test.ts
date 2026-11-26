@@ -159,6 +159,39 @@ describe("codex app-server sessions", () => {
     await headless.shutdown();
   });
 
+  it("reopens a saved thread after closing the process", async () => {
+    const { headless } = await setup();
+    const options = {
+      agent: { provider: "codex", transport: "app-server" as const, sandbox: "workspace-write" as const, writableDirs: ["extra"] },
+      cwd: tmpDir
+    };
+    const events: ProgressEvent[] = [];
+    await expect(headless.run({
+      ...options, persistSession: true, prompt: "first", onProgress: (event) => void events.push(event)
+    })).resolves.toBe("echo:first");
+    expect(events.at(-1)).toMatchObject({ state: "completed", sessionId: "thread-1" });
+    const session = await headless.createSession({ ...options, resumeSessionId: events.at(-1)!.sessionId });
+    expect(session.id).toBe("thread-1");
+    await expectErrorCode(
+      headless.createSession({ ...options, resumeSessionId: "thread-1" }),
+      "SESSION_ALREADY_OPEN"
+    );
+    await expect(session.run({ prompt: "again", onProgress: (event) => void events.push(event) })).resolves.toBe("echo:again");
+    expect(events.at(-1)).toMatchObject({ state: "completed", sessionId: "thread-1" });
+
+    const log = await readLog();
+    const started = log.find((entry) => entry.method === "thread/start");
+    const resumed = log.find((entry) => entry.method === "thread/resume");
+    expect(started?.params?.ephemeral).toBe(false);
+    expect(resumed?.pid).not.toBe(started?.pid);
+    expect(resumed?.params).toMatchObject({
+      threadId: "thread-1", cwd: tmpDir, sandbox: "workspace-write", approvalPolicy: "never",
+      config: { sandbox_workspace_write: { writable_roots: [path.join(tmpDir, "extra")] } }
+    });
+    await session.close();
+    await headless.shutdown();
+  });
+
   it("shares persistent processes only for equal merged environments", async () => {
     const bin = await installFixture("fake-codex-app-server.mjs");
     const core = createHeadlessCore({ env: { ...process.env, CODEX_BIN: bin, FAKE_LOG: logPath, FAKE_INHERITED: "base" } });
@@ -1115,6 +1148,40 @@ describe("grok acp sessions", () => {
     });
     return { headless };
   }
+
+  it.each([
+    ["session/resume", {}],
+    ["session/load", { FAKE_LOAD_ONLY: "1" }]
+  ])("reopens retained ACP conversations through %s", async (method, env) => {
+    const { headless } = await setup(env);
+    const agent = { provider: "grok", transport: "acp" } as const;
+    const first = await headless.createSession({ agent, persistSession: true, cwd: tmpDir });
+    await first.run({ prompt: "first" });
+    const sessionId = first.id!;
+    await first.close();
+
+    const second = await headless.createSession({ agent, resumeSessionId: sessionId, cwd: tmpDir });
+    const events: ProgressEvent[] = [];
+    await expect(second.run({ prompt: "next", onProgress: (event) => void events.push(event) })).resolves.toBe("echo:next");
+    expect(deltasOf(events)).toBe("echo:next");
+    expect(events.at(-1)).toMatchObject({ state: "completed", sessionId });
+    await second.close();
+
+    const log = await readLog();
+    expect(log.find((entry) => entry.method === method)?.params).toEqual({ cwd: tmpDir, sessionId, mcpServers: [] });
+    expect(log.filter((entry) => entry.method === "session/delete")).toHaveLength(0);
+    await headless.shutdown();
+  });
+
+  it("rejects ACP resume when the runtime advertises neither resume method", async () => {
+    const { headless } = await setup({ FAKE_NO_RESUME: "1" });
+    await expectErrorCode(
+      headless.createSession({ agent: { provider: "grok", transport: "acp" }, resumeSessionId: "history" }),
+      "UNSUPPORTED_SESSION_RESUME"
+    );
+    expect((await readLog()).some((entry) => entry.method === "session/new")).toBe(false);
+    await headless.shutdown();
+  });
 
   it("spawns `grok agent --always-approve stdio` and streams message chunks", async () => {
     const { headless } = await setup();

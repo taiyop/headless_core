@@ -168,9 +168,9 @@ readline
         respond(id, {
           protocolVersion: 1,
           agentCapabilities: {
-            loadSession: true,
+            loadSession: !process.env.FAKE_NO_RESUME,
             promptCapabilities: { image: false, audio: false, embeddedContext: true },
-            sessionCapabilities: { list: {}, resume: {}, close: {} }
+            sessionCapabilities: { list: {}, close: {}, ...(process.env.FAKE_LOAD_ONLY || process.env.FAKE_NO_RESUME ? {} : { resume: {} }) }
           },
           authMethods: process.env.FAKE_AUTH
             ? [
@@ -202,6 +202,19 @@ readline
           ...(process.env.FAKE_NO_MODELS ? {} : { models: session.models }),
           configOptions: session.configOptions
         });
+        return;
+      }
+      case "session/load":
+      case "session/resume": {
+        const configOptions = configOptionsFor("grok-a");
+        const models = modelsStateFor("grok-a");
+        sessions.set(params.sessionId, { configOptions, models });
+        if (method === "session/load") {
+          notify("session/update", { sessionId: params.sessionId, update: {
+            sessionUpdate: "agent_message_chunk", content: { type: "text", text: "previous history" }
+          } });
+        }
+        respond(id, { configOptions, models });
         return;
       }
       case "session/prompt": {

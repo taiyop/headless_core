@@ -1,3 +1,4 @@
+import { closeAcpSession, openAcpSession, type Conversation } from "./conversation.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { Readable, Writable } from "node:stream";
 import type * as acp from "@agentclientprotocol/sdk";
@@ -35,6 +36,7 @@ type SessionUpdateHandler = (update: acp.SessionUpdate) => void;
  * devin/acp session; each session owns an ACP session on this runtime.
  */
 export class DevinAcpRuntime implements PersistentRuntime {
+  capabilities: acp.AgentCapabilities | undefined;
   private readonly exitHandlers = new Set<(error: HeadlessSessionError) => void>();
   private exitError: HeadlessSessionError | undefined;
   private closePromise: Promise<void> | undefined;
@@ -123,7 +125,7 @@ export class DevinAcpRuntime implements PersistentRuntime {
       app.onRequest("session/request_permission", ({ params }) => denyPermission(params));
 
       const conn = app.connect(stream);
-      await conn.agent.request(
+      const initRes = await conn.agent.request(
         "initialize",
         {
           protocolVersion: acpModule.PROTOCOL_VERSION,
@@ -137,6 +139,7 @@ export class DevinAcpRuntime implements PersistentRuntime {
       );
 
       runtime = new DevinAcpRuntime(child, conn, sessionHandlers);
+      runtime.capabilities = initRes.agentCapabilities;
       return runtime;
     } catch (cause) {
       child.kill("SIGKILL");
@@ -162,6 +165,10 @@ export class DevinAcpRuntime implements PersistentRuntime {
       return;
     }
     this.exitHandlers.add(handler);
+  }
+
+  hasSession(sessionId: string): boolean {
+    return this.sessionHandlers.has(sessionId);
   }
 
   attachSession(sessionId: string, handler: SessionUpdateHandler): void {
@@ -246,7 +253,8 @@ export class DevinAcpSession implements HeadlessSession {
     private readonly runtime: DevinAcpRuntime,
     private readonly ctx: SessionContext,
     private agent: AgentSpec,
-    private readonly releaseLease: () => void
+    private readonly persistSession: boolean,
+    private readonly releaseLease: () => Promise<void>
   ) {
     this.model = normalize(agent.model, DEFAULT_MODEL_ID);
     this.effort = parseRequestedEffort(agent.reasoningEffort);
@@ -262,14 +270,20 @@ export class DevinAcpSession implements HeadlessSession {
     runtime: DevinAcpRuntime,
     ctx: SessionContext,
     agent: AgentSpec,
-    releaseLease: () => void
+    conversation: Conversation,
+    releaseLease: () => Promise<void>
   ): Promise<DevinAcpSession> {
+    let session: DevinAcpSession | undefined;
     try {
-      const session = new DevinAcpSession(runtime, ctx, agent, releaseLease);
-      await session.startAcpSession();
+      session = new DevinAcpSession(runtime, ctx, agent, conversation.persistSession ?? false, releaseLease);
+      await session.startAcpSession(conversation.resumeSessionId);
       return session;
     } catch (cause) {
-      releaseLease();
+      if (session) {
+        await session.close();
+      } else {
+        await releaseLease();
+      }
       throw cause;
     }
   }
@@ -374,7 +388,7 @@ export class DevinAcpSession implements HeadlessSession {
     });
 
     prompt.then(
-      (response) => this.settlePrompt(settlement, response),
+      (response) => this.settlePrompt(settlement, response, sessionId),
       (cause: unknown) =>
         settlement.fail(
           cause instanceof HeadlessSessionError
@@ -395,7 +409,7 @@ export class DevinAcpSession implements HeadlessSession {
     });
 
     void settlement.result.then(
-      (output) => emitSessionProgress(options, this.agent, { state: "completed", partialOutput: output }),
+      (output) => emitSessionProgress(options, this.agent, { state: "completed", partialOutput: output, ...settlement.metadata }),
       (error: unknown) =>
         emitSessionProgress(options, this.agent, {
           state: "failed",
@@ -407,7 +421,7 @@ export class DevinAcpSession implements HeadlessSession {
     return settlement;
   }
 
-  private settlePrompt(settlement: TurnSettlement, response: { stopReason?: string }): void {
+  private settlePrompt(settlement: TurnSettlement, response: { stopReason?: string }, sessionId: string): void {
     if (this.activeTurn !== settlement) {
       return;
     }
@@ -421,7 +435,7 @@ export class DevinAcpSession implements HeadlessSession {
       default:
         // end_turn / max_tokens / max_turn_requests: accumulated chunks are
         // the answer.
-        settlement.complete(this.accumulated);
+        settlement.complete(this.accumulated, { sessionId });
     }
   }
 
@@ -441,11 +455,11 @@ export class DevinAcpSession implements HeadlessSession {
     }
   };
 
-  private async startAcpSession(): Promise<void> {
-    const res = await this.runtime.request<{
+  private async startAcpSession(resumeSessionId?: string): Promise<void> {
+    const res = await openAcpSession<{
       sessionId?: string;
       configOptions?: acp.SessionConfigOption[] | null;
-    }>("session/new", { cwd: this.ctx.cwd, mcpServers: [] });
+    }>(this.runtime, this.ctx.cwd, this.persistSession, resumeSessionId);
     if (!res.sessionId) {
       throw new HeadlessSessionError("PROTOCOL_ERROR", "devin acp returned no session id");
     }
@@ -569,29 +583,15 @@ export class DevinAcpSession implements HeadlessSession {
   private async releaseAcpSession(): Promise<void> {
     const sessionId = this.sessionId;
     this.sessionId = null;
-    if (!sessionId || !this.runtime.alive) {
-      return;
-    }
-    this.runtime.detachSession(sessionId);
-    // Devin does not implement session/close; it advertises session/delete.
-    // Try close first for other ACP agents, then fall back to delete.
-    try {
-      await this.runtime.request("session/close", { sessionId });
-      return;
-    } catch {
-      // fall through to session/delete
-    }
-    try {
-      await this.runtime.request("session/delete", { sessionId });
-    } catch {
-      // Releasing must not fail; the session may already be gone.
+    if (sessionId) {
+      await closeAcpSession(this.runtime, sessionId, this.persistSession);
     }
   }
 
-  private releaseLeaseOnce(): void {
+  private async releaseLeaseOnce(): Promise<void> {
     if (!this.released) {
       this.released = true;
-      this.releaseLease();
+      await this.releaseLease();
     }
   }
 

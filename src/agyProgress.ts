@@ -68,6 +68,11 @@ export class AgyStreamConverter {
     return (typeof this.result.response === "string" ? this.result.response : this.text).trim();
   }
 
+  metadata() {
+    const result = this.result;
+    return result && typeof result.conversation_id === "string" ? { sessionId: result.conversation_id } : {};
+  }
+
   private tool(step: Record<string, unknown>): ProgressUpdate[] {
     const id = `step-${String(step.step_index ?? "")}`;
     if (this.finished.has(id)) {

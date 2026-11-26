@@ -5,6 +5,7 @@ import { AgyAcpRuntime, AgyAcpSession, agyAcpRuntimeKey } from "./agyAcp.js";
 import { resolveAgyEffort } from "./agyModel.js";
 import { ClaudeSdkSession } from "./claudeSdk.js";
 import { ClaudeStreamConverter, resolveTools, type ResolvedTools } from "./claudeTools.js";
+import { resolveConversation, type CompletionMetadata, type Conversation } from "./conversation.js";
 import { CliSession } from "./cliSession.js";
 import {
   CodexAppServerRuntime,
@@ -20,12 +21,13 @@ import { GrokAcpRuntime, GrokAcpSession, grokAcpRuntimeKey } from "./grokAcp.js"
 import { parseRequestedEffort, unsupportedEffort } from "./effort.js";
 import { AgyStreamConverter } from "./agyProgress.js";
 import { debugEvent, grokToolKind, grokToolResultText, type ProgressUpdate } from "./progress.js";
-import { EffortError, SandboxError, ToolsError } from "./errors.js";
+import { EffortError, HeadlessSessionError, SandboxError, ToolsError } from "./errors.js";
 import { claudeSandboxOptions, codexSandboxMode, resolveSandbox, type ResolvedSandbox } from "./sandbox.js";
 import { getAllUsageLimits, getUsageLimits } from "./usageLimits.js";
 import { agyModelIds, codexModelEffortLevels, devinModelVariantUids } from "./modelCatalog.js";
 import {
   RuntimeManager,
+  runtimeEnvironmentKey,
   resolveTransport,
   validateTransport,
   type SessionContext
@@ -66,6 +68,7 @@ export type CliStreamConverter = {
   error(): string | undefined;
   /** The final output once the stream reached its terminal result, else undefined. */
   output(): string | undefined;
+  metadata?(): CompletionMetadata;
 };
 
 type RunFailure = {
@@ -127,42 +130,53 @@ async function createSession(ctx: SessionContext, options: CreateSessionOptions)
   validateTransport(agent.provider, transport);
   resolveTools(agent);
   const sandbox = resolveSandbox(agent, ctx.cwd);
+  const conversation = resolveConversation(options);
 
   if (transport === "app-server") {
-    const key = codexAppServerRuntimeKey(ctx.env);
+    const sharedKey = codexAppServerRuntimeKey(ctx.env);
+    // A live app-server can rejoin a cached thread with the previous settings.
+    // Resume from disk so the requested cwd, sandbox and writable roots apply.
+    const key = conversation.resumeSessionId ? `${sharedKey}:resume:${randomUUID()}` : sharedKey;
     const runtime = await ctx.manager.acquire(key, () => CodexAppServerRuntime.start(ctx));
-    return CodexAppServerSession.create(runtime, ctx, agent, sandbox, () => ctx.manager.release(key, runtime));
+    return CodexAppServerSession.create(runtime, ctx, agent, sandbox, conversation, () => ctx.manager.release(key, runtime));
   }
 
   if (transport === "sdk") {
-    return ClaudeSdkSession.create(ctx, agent, sandbox);
+    return ClaudeSdkSession.create(ctx, agent, sandbox, conversation);
   }
 
   if (transport === "acp") {
-    if (agent.provider === "agy") {
-      const key = agyAcpRuntimeKey(ctx.env);
-      const runtime = await ctx.manager.acquire(key, () => AgyAcpRuntime.start(ctx));
-      return AgyAcpSession.create(runtime, ctx, agent, () => ctx.manager.release(key, runtime));
+    const reservation = conversation.resumeSessionId
+      ? ctx.manager.reserveConversation(`${agent.provider}:acp:${runtimeEnvironmentKey(ctx.env)}`, conversation.resumeSessionId)
+      : undefined;
+    try {
+      if (agent.provider === "agy") {
+        const key = agyAcpRuntimeKey(ctx.env);
+        const runtime = await ctx.manager.acquire(key, () => AgyAcpRuntime.start(ctx));
+        return await AgyAcpSession.create(runtime, ctx, agent, conversation, () => ctx.manager.release(key, runtime));
+      }
+      if (agent.provider === "grok") {
+        const key = grokAcpRuntimeKey(ctx.env);
+        const runtime = await ctx.manager.acquire(key, () => GrokAcpRuntime.start(ctx));
+        return await GrokAcpSession.create(runtime, ctx, agent, conversation, () => ctx.manager.release(key, runtime));
+      }
+      if (agent.provider === "mistral") {
+        const key = mistralAcpRuntimeKey(ctx.env);
+        const runtime = await ctx.manager.acquire(key, () => MistralAcpRuntime.start(ctx));
+        return await MistralAcpSession.create(runtime, ctx, agent, conversation, () => ctx.manager.release(key, runtime));
+      }
+      const key = devinAcpRuntimeKey(ctx.env);
+      const runtime = await ctx.manager.acquire(key, () => DevinAcpRuntime.start(ctx));
+      return await DevinAcpSession.create(runtime, ctx, agent, conversation, () => ctx.manager.release(key, runtime));
+    } finally {
+      reservation?.();
     }
-    if (agent.provider === "grok") {
-      const key = grokAcpRuntimeKey(ctx.env);
-      const runtime = await ctx.manager.acquire(key, () => GrokAcpRuntime.start(ctx));
-      return GrokAcpSession.create(runtime, ctx, agent, () => ctx.manager.release(key, runtime));
-    }
-    if (agent.provider === "mistral") {
-      const key = mistralAcpRuntimeKey(ctx.env);
-      const runtime = await ctx.manager.acquire(key, () => MistralAcpRuntime.start(ctx));
-      return MistralAcpSession.create(runtime, ctx, agent, () => ctx.manager.release(key, runtime));
-    }
-    const key = devinAcpRuntimeKey(ctx.env);
-    const runtime = await ctx.manager.acquire(key, () => DevinAcpRuntime.start(ctx));
-    return DevinAcpSession.create(runtime, ctx, agent, () => ctx.manager.release(key, runtime));
   }
 
   if (agent.provider === "claude") {
     claudeSandboxOptions(agent, sandbox);
   }
-  return new CliSession(agent, (runOptions) => runOnce(ctx, runOptions));
+  return new CliSession(agent, conversation, (runOptions) => runOnce(ctx, runOptions));
 }
 
 async function runWithFallback(ctx: SessionContext, options: HeadlessRunOptions): Promise<string> {
@@ -170,13 +184,20 @@ async function runWithFallback(ctx: SessionContext, options: HeadlessRunOptions)
   let prompt = options.prompt;
   let agent = options.agent;
   let fallbackUsed = false;
+  let resumeSessionId = options.resumeSessionId;
 
   for (;;) {
     try {
-      return await runOnce(ctx, { ...options, agent, prompt });
+      return await runOnce(ctx, { ...options, agent, prompt, resumeSessionId });
     } catch (cause) {
       // Surface configuration errors directly before considering fallback.
-      if (cause instanceof EffortError || cause instanceof SandboxError || cause instanceof ToolsError) {
+      if (
+        cause instanceof EffortError || cause instanceof SandboxError || cause instanceof ToolsError ||
+        (cause instanceof HeadlessSessionError && (
+          cause.code === "INVALID_SESSION_OPTIONS" || cause.code === "UNSUPPORTED_SESSION_RESUME" ||
+          cause.code === "SESSION_ALREADY_OPEN"
+        ))
+      ) {
         throw cause;
       }
       const failure = toRunFailure(cause);
@@ -216,6 +237,9 @@ async function runWithFallback(ctx: SessionContext, options: HeadlessRunOptions)
         throw result.error ?? new Error(failure.error.message, { cause });
       }
 
+      if (agent.provider !== result.agent.provider || resolveTransport(agent) !== resolveTransport(result.agent)) {
+        resumeSessionId = undefined;
+      }
       agent = result.agent;
       prompt = result.prompt ?? prompt;
     }
@@ -230,8 +254,9 @@ async function runOnce(ctx: SessionContext, options: HeadlessRunOptions): Promis
     return runPersistentOnce(ctx, options, timeoutMs);
   }
 
+  const conversation = resolveConversation(options);
   const sandbox = resolveSandbox(options.agent, ctx.cwd);
-  const spec = await commandFor(options.agent, options.prompt, ctx.env, timeoutMs, sandbox);
+  const spec = await commandFor(options.agent, options.prompt, ctx.env, timeoutMs, sandbox, conversation);
   if (spec.stream) {
     return runStreamingCli(ctx, options, spec, spec.stream(), timeoutMs);
   }
@@ -353,7 +378,7 @@ async function runStreamingCli(
   if (permissionDenial) {
     throw createRunFailure(permissionDenial, text, stderr, classifyError(permissionDenial));
   }
-  await emitProgress(options, { state: "completed", agent, partialOutput: output });
+  await emitProgress(options, { state: "completed", agent, partialOutput: output, ...converter.metadata?.() });
   return output;
 }
 
@@ -363,7 +388,7 @@ async function runPersistentOnce(
   options: HeadlessRunOptions,
   timeoutMs: number
 ): Promise<string> {
-  const session = await createSession(ctx, { agent: options.agent });
+  const session = await createSession(ctx, options);
   try {
     return await session.run({
       prompt: options.prompt,
@@ -449,7 +474,8 @@ async function commandFor(
   prompt: string,
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
-  sandbox: ResolvedSandbox
+  sandbox: ResolvedSandbox,
+  { resumeSessionId, persistSession }: Conversation
 ): Promise<CommandSpec> {
   const provider = agent.provider;
   const modelId = agent.model && agent.model !== DEFAULT_MODEL_ID ? agent.model : undefined;
@@ -482,9 +508,11 @@ async function commandFor(
         "--sandbox",
         codexSandboxMode(sandbox),
         ...sandbox.directories.flatMap((dir) => ["--add-dir", dir]),
+        ...(persistSession === false ? ["--ephemeral"] : []),
         "--skip-git-repo-check",
         "--color",
         "never",
+        ...(resumeSessionId ? ["resume", resumeSessionId, "--"] : []),
         prompt
       ],
       stream: () => new CodexExecConverter()
@@ -505,6 +533,8 @@ async function commandFor(
         ...(settings ? ["--settings", JSON.stringify({ sandbox: settings })] : []),
         ...(strictMcpConfig ? ["--strict-mcp-config"] : []),
         ...(sandbox.directories.length ? ["--add-dir", ...sandbox.directories] : []),
+        ...(resumeSessionId ? ["--resume", resumeSessionId] : []),
+        ...(persistSession === false ? ["--no-session-persistence"] : []),
         ...modelArgs,
         ...(effort ? ["--effort", effort] : []),
         // `--tools`/`--allowedTools` are variadic and would swallow the prompt.

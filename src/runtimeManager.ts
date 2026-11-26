@@ -81,6 +81,21 @@ type Entry = {
 export class RuntimeManager {
   private readonly entries = new Map<string, Entry>();
   private readonly starting = new Map<string, Promise<PersistentRuntime>>();
+  private readonly conversations = new Map<string, symbol>();
+
+  reserveConversation(namespace: string, sessionId: string): () => void {
+    const key = JSON.stringify([namespace, sessionId]);
+    if (this.conversations.has(key)) {
+      throw new HeadlessSessionError("SESSION_ALREADY_OPEN", "Conversation is already open");
+    }
+    const owner = Symbol();
+    this.conversations.set(key, owner);
+    return () => {
+      if (this.conversations.get(key) === owner) {
+        this.conversations.delete(key);
+      }
+    };
+  }
 
   /**
    * Returns a live runtime for `key`, starting it if needed. Concurrent
@@ -126,7 +141,7 @@ export class RuntimeManager {
   }
 
   /** Releases one reference; kills the runtime when none remain. */
-  release(key: string, runtime: PersistentRuntime): void {
+  async release(key: string, runtime: PersistentRuntime): Promise<void> {
     const entry = this.entries.get(key);
     if (!entry || entry.runtime !== runtime) {
       return;
@@ -134,7 +149,7 @@ export class RuntimeManager {
     entry.refs -= 1;
     if (entry.refs <= 0) {
       this.entries.delete(key);
-      void runtime.close();
+      await runtime.close();
     }
   }
 
@@ -143,6 +158,7 @@ export class RuntimeManager {
     const entries = [...this.entries.values()];
     this.entries.clear();
     this.starting.clear();
+    this.conversations.clear();
     await Promise.all(entries.map((entry) => entry.runtime.close()));
   }
 }

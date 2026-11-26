@@ -73,6 +73,9 @@ readline
         });
         return;
       }
+      case "thread/resume":
+        respond(id, { thread: { id: params.threadId }, model: params.model ?? "default-model" });
+        return;
       case "thread/unsubscribe":
         respond(id, { status: "unsubscribed" });
         return;

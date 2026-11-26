@@ -165,7 +165,7 @@ export type HeadlessCore = {
   run(options: HeadlessRunOptions): Promise<string>;
   /**
    * Opens a persistent session when `agent.transport` is `app-server`, `acp` or `sdk`,
-   * or a stateless CLI-backed session when `transport` is `cli`/omitted.
+   * or a CLI-backed session when `transport` is `cli`/omitted.
    */
   createSession(options: CreateSessionOptions): Promise<HeadlessSession>;
   /**
@@ -188,7 +188,14 @@ export type HeadlessCore = {
   shutdown(): Promise<void>;
 };
 
-export type CreateSessionOptions = {
+type ConversationOptions = {
+  /** Reopen a conversation saved by the same provider and transport. */
+  resumeSessionId?: string;
+  /** Opt in to retaining history on persistent transports, or override CLI persistence. */
+  persistSession?: boolean;
+};
+
+export type CreateSessionOptions = ConversationOptions & {
   agent: AgentSpec;
   /**
    * Working directory for this session, overriding HeadlessCoreConfig.cwd.
@@ -242,7 +249,7 @@ export type HeadlessSession = {
   close(): Promise<void>;
 };
 
-export type HeadlessRunOptions = {
+export type HeadlessRunOptions = ConversationOptions & {
   agent: AgentSpec;
   prompt: string;
   onProgress?: (event: ProgressEvent) => void | Promise<void>;
@@ -262,6 +269,8 @@ export type RunState = "starting" | "running" | "fallback" | "completed" | "fail
 
 export type ProgressEvent = {
   state: RunState;
+  /** Conversation id reported by the transport on completion, when available. */
+  sessionId?: string;
   message?: string;
   /**
    * - `running`: an incremental chunk (delta) of output. Concatenate the

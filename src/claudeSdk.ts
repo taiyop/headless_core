@@ -9,6 +9,7 @@ import type {
   SDKUserMessage
 } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeStreamConverter, type ResolvedTools } from "./claudeTools.js";
+import type { Conversation } from "./conversation.js";
 import { claudeSandboxOptions, type ResolvedSandbox } from "./sandbox.js";
 import { debugEvent } from "./progress.js";
 import { parseRequestedEffort, unsupportedEffort } from "./effort.js";
@@ -128,7 +129,7 @@ export class ClaudeSdkRuntime implements PersistentRuntime {
 
   static async start(ctx: SessionContext, options: ClaudeSdkOptions): Promise<ClaudeSdkRuntime> {
     const sdk = await loadClaudeSdk();
-    const sessionId = randomUUID();
+    const sessionId = options.resume ?? randomUUID();
     let runtime: ClaudeSdkRuntime | undefined;
     const input = new InputChannel();
     let query: Query;
@@ -139,7 +140,7 @@ export class ClaudeSdkRuntime implements PersistentRuntime {
           ...options,
           cwd: ctx.cwd,
           env: ctx.env,
-          sessionId,
+          ...(options.resume ? {} : { sessionId }),
           // Use an installed `claude` instead of the executable bundled with the SDK.
           ...(ctx.env.CLAUDE_SDK_BIN ? { pathToClaudeCodeExecutable: ctx.env.CLAUDE_SDK_BIN } : {}),
           stderr: (data) => runtime?.recordStderr(data)
@@ -276,7 +277,7 @@ export async function fetchClaudeUsage(ctx: SessionContext): Promise<SDKControlG
 
 type RuntimeLease = {
   runtime: ClaudeSdkRuntime;
-  release: () => void;
+  release: () => Promise<void>;
 };
 
 /**
@@ -314,7 +315,8 @@ export class ClaudeSdkSession implements HeadlessSession {
   private constructor(
     private readonly ctx: SessionContext,
     private agent: AgentSpec,
-    sandbox: ResolvedSandbox
+    sandbox: ResolvedSandbox,
+    private readonly persistSession: boolean
   ) {
     const { tools, settings, strictMcpConfig } = claudeSandboxOptions(agent, sandbox);
     this.execution = {
@@ -327,9 +329,14 @@ export class ClaudeSdkSession implements HeadlessSession {
     this.effort = toSdkEffort(this.model, parseRequestedEffort(agent.reasoningEffort));
   }
 
-  static async create(ctx: SessionContext, agent: AgentSpec, sandbox: ResolvedSandbox): Promise<ClaudeSdkSession> {
-    const session = new ClaudeSdkSession(ctx, agent, sandbox);
-    await session.startRuntime();
+  static async create(
+    ctx: SessionContext,
+    agent: AgentSpec,
+    sandbox: ResolvedSandbox,
+    conversation: Conversation
+  ): Promise<ClaudeSdkSession> {
+    const session = new ClaudeSdkSession(ctx, agent, sandbox, conversation.persistSession ?? false);
+    await session.startRuntime(conversation.resumeSessionId);
     try {
       if (session.effort) {
         await session.validateModelEffort(session.model, session.effort);
@@ -363,7 +370,7 @@ export class ClaudeSdkSession implements HeadlessSession {
   reset(): Promise<void> {
     const op = this.busy.then(async () => {
       this.assertUsable();
-      this.releaseRuntime();
+      await this.releaseRuntime();
       await this.startRuntime();
     });
     this.busy = op.then(
@@ -419,14 +426,13 @@ export class ClaudeSdkSession implements HeadlessSession {
     return op;
   }
 
-  private async startRuntime(): Promise<void> {
+  private async startRuntime(resume?: string): Promise<void> {
     const key = claudeSdkRuntimeKey();
     const options: ClaudeSdkOptions = {
       ...this.execution,
       includePartialMessages: true,
-      // Conversations live only in the running process, like the other
-      // persistent transports.
-      persistSession: false,
+      persistSession: this.persistSession,
+      ...(resume ? { resume } : {}),
       ...(this.model ? { model: this.model } : {}),
       ...(this.effort ? { effort: this.effort } : {})
     };
@@ -441,10 +447,10 @@ export class ClaudeSdkSession implements HeadlessSession {
     this.lease = { runtime, release: () => this.ctx.manager.release(key, runtime) };
   }
 
-  private releaseRuntime(): void {
+  private async releaseRuntime(): Promise<void> {
     const lease = this.lease;
     this.lease = undefined;
-    lease?.release();
+    await lease?.release();
   }
 
   private async liveRuntime(): Promise<ClaudeSdkRuntime> {
@@ -486,7 +492,7 @@ export class ClaudeSdkSession implements HeadlessSession {
     });
 
     void settlement.result.then(
-      (output) => emitSessionProgress(options, this.agent, { state: "completed", partialOutput: output }),
+      (output) => emitSessionProgress(options, this.agent, { state: "completed", partialOutput: output, ...settlement.metadata }),
       (error: unknown) =>
         emitSessionProgress(options, this.agent, {
           state: "failed",
@@ -526,7 +532,10 @@ export class ClaudeSdkSession implements HeadlessSession {
       return;
     }
     if (message.subtype === "success" && !message.is_error) {
-      turn.complete((message.result || this.accumulated).trim());
+      turn.complete(
+        (message.result || this.accumulated).trim(),
+        typeof message.session_id === "string" && message.session_id ? { sessionId: message.session_id } : undefined
+      );
       return;
     }
     if (turn.interrupted) {

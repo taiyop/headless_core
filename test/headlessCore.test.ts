@@ -166,6 +166,67 @@ describe("createHeadlessCore", () => {
     expect(onFallback).not.toHaveBeenCalled();
   });
 
+  it("reopens a CLI session, tracks its id and clears it on reset", async () => {
+    const bin = await writeExecutable("fake-codex-resume.mjs", [
+      "#!/usr/bin/env node",
+      'const argv = process.argv.slice(2);',
+      'const id = argv.includes("resume") ? argv[argv.indexOf("resume") + 1] : "new-id";',
+      'console.log(JSON.stringify({ type: "thread.started", thread_id: id }));',
+      'console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: argv.join("|") } }));',
+      'console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 20, cached_input_tokens: 0, output_tokens: 3 } }));'
+    ].join("\n"));
+    const env = { ...process.env, CODEX_BIN: bin };
+    const agent = { provider: "codex", sandbox: "full-access" } satisfies AgentSpec;
+    const events: ProgressEvent[] = [];
+    const output = await createHeadlessCore({ env }).run({
+      agent,
+      prompt: "first",
+      onProgress: (event) => void events.push(event)
+    });
+    expect(output).toContain("--sandbox|danger-full-access");
+    expect(events.at(-1)).toMatchObject({ state: "completed", sessionId: "new-id" });
+
+    const session = await createHeadlessCore({ env }).createSession({ agent, resumeSessionId: events.at(-1)!.sessionId });
+    expect(await session.run({ prompt: "-follow-up" })).toContain("resume|new-id|--|-follow-up");
+    expect(session.id).toBe("new-id");
+    await session.reset();
+    expect(session.id).toBeNull();
+    expect(await session.run({ prompt: "fresh" })).not.toContain("|resume|");
+    expect(session.id).toBe("new-id");
+  });
+
+  it("maps Claude CLI workspace-write, roots and resume to native options", async () => {
+    const bin = await writeExecutable("fake-claude-sandbox.mjs", `#!/usr/bin/env node\n${STRUCTURED_ECHO_ARGV}\n`);
+    const core = createHeadlessCore({ env: { ...process.env, CLAUDE_BIN: bin } });
+    const dir = path.join(tmpDir, "extra");
+    const output = await core.run({
+      agent: { provider: "claude", sandbox: "workspace-write", writableDirs: ["extra"] },
+      cwd: tmpDir,
+      resumeSessionId: "claude-history",
+      prompt: "edit"
+    });
+    const args = JSON.parse(output) as string[];
+    expect(JSON.parse(args[args.indexOf("--settings") + 1]!)).toEqual({
+      sandbox: {
+        enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false,
+        autoAllowBashIfSandboxed: true, filesystem: { disabled: false }
+      }
+    });
+    expect(args.slice(args.indexOf("--add-dir"))).toEqual(["--add-dir", dir, "--resume", "claude-history", "--", "edit"]);
+  });
+
+  it("rejects unsupported or contradictory resume options before fallback", async () => {
+    const core = createHeadlessCore();
+    const onFallback = vi.fn();
+    await expect(core.run({
+      agent: { provider: "agy" }, resumeSessionId: "session", prompt: "hello", onFallback
+    })).rejects.toMatchObject({ code: "UNSUPPORTED_SESSION_RESUME" });
+    await expect(core.createSession({
+      agent: { provider: "codex" }, resumeSessionId: "session", persistSession: false
+    })).rejects.toMatchObject({ code: "INVALID_SESSION_OPTIONS" });
+    expect(onFallback).not.toHaveBeenCalled();
+  });
+
   it("omits reasoning effort args when the default reasoning effort is selected", async () => {
     const bin = await writeExecutable(
       "fake-codex-default-reasoning-effort.mjs",

@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { parseRequestedEffort, unsupportedEffort } from "./effort.js";
 import { HeadlessSessionError } from "./errors.js";
+import type { Conversation } from "./conversation.js";
 import { codexSandboxMode, type ResolvedSandbox } from "./sandbox.js";
 import { CodexAppServerProgress } from "./codexProgress.js";
 import { JsonRpcPeer } from "./jsonRpc.js";
@@ -335,18 +336,21 @@ export class CodexAppServerSession implements HeadlessSession {
   /** The model the thread actually runs (reported by thread/start). */
   private threadModel: string | undefined;
   private released = false;
+  private releaseConversation: (() => void) | undefined;
 
   private constructor(
     private readonly runtime: CodexAppServerRuntime,
     private readonly ctx: SessionContext,
     private agent: AgentSpec,
     private readonly sandbox: ResolvedSandbox,
-    private readonly releaseLease: () => void
+    private readonly persistSession: boolean,
+    private readonly releaseLease: () => Promise<void>
   ) {
     this.model = normalize(agent.model, DEFAULT_MODEL_ID);
     this.effort = parseRequestedEffort(agent.reasoningEffort);
     runtime.onExit(() => {
       this.runtimeDead = true;
+      this.releaseConversation?.();
       this.activeTurn?.fail(
         new HeadlessSessionError("PROTOCOL_ERROR", "codex app-server exited while a turn was in progress")
       );
@@ -358,14 +362,15 @@ export class CodexAppServerSession implements HeadlessSession {
     ctx: SessionContext,
     agent: AgentSpec,
     sandbox: ResolvedSandbox,
-    releaseLease: () => void
+    conversation: Conversation,
+    releaseLease: () => Promise<void>
   ): Promise<CodexAppServerSession> {
     try {
-      const session = new CodexAppServerSession(runtime, ctx, agent, sandbox, releaseLease);
-      await session.startThread();
+      const session = new CodexAppServerSession(runtime, ctx, agent, sandbox, conversation.persistSession ?? false, releaseLease);
+      await session.startThread(conversation.resumeSessionId);
       return session;
     } catch (cause) {
-      releaseLease();
+      await releaseLease();
       throw cause;
     }
   }
@@ -507,7 +512,7 @@ export class CodexAppServerSession implements HeadlessSession {
     });
 
     void settlement.result.then(
-      (output) => emitSessionProgress(options, this.agent, { state: "completed", partialOutput: output }),
+      (output) => emitSessionProgress(options, this.agent, { state: "completed", partialOutput: output, ...settlement.metadata }),
       (error: unknown) =>
         emitSessionProgress(options, this.agent, {
           state: "failed",
@@ -541,7 +546,9 @@ export class CodexAppServerSession implements HeadlessSession {
       }
       const settlement = this.activeTurn;
       if (turn.status === "completed") {
-        settlement.complete(finalAgentMessage(turn) || this.accumulated);
+        settlement.complete(finalAgentMessage(turn) || this.accumulated, {
+          sessionId: this.threadId ?? undefined
+        });
       } else if (turn.status === "interrupted") {
         settlement.fail(new HeadlessSessionError("REQUEST_ABORTED", "Turn interrupted"));
       } else {
@@ -561,12 +568,12 @@ export class CodexAppServerSession implements HeadlessSession {
     }
   };
 
-  private async startThread(): Promise<void> {
+  private async startThread(resumeSessionId?: string): Promise<void> {
     const params: Record<string, unknown> = {
       cwd: this.ctx.cwd,
       approvalPolicy: "never",
       sandbox: codexSandboxMode(this.sandbox),
-      ephemeral: true
+      ...(resumeSessionId ? { threadId: resumeSessionId, excludeTurns: true } : { ephemeral: !this.persistSession })
     };
     if (this.sandbox.directories.length) {
       params.config = { sandbox_workspace_write: { writable_roots: this.sandbox.directories } };
@@ -574,17 +581,25 @@ export class CodexAppServerSession implements HeadlessSession {
     if (this.model) {
       params.model = this.model;
     }
-    const res = await this.runtime.request<{ thread?: { id?: string }; model?: string }>(
-      "thread/start",
-      params
-    );
-    const threadId = res.thread?.id;
-    if (!threadId) {
-      throw new HeadlessSessionError("PROTOCOL_ERROR", "codex app-server returned no thread id");
+    const namespace = codexAppServerRuntimeKey(this.ctx.env);
+    const reservation = resumeSessionId ? this.ctx.manager.reserveConversation(namespace, resumeSessionId) : undefined;
+    try {
+      const res = await this.runtime.request<{ thread?: { id?: string }; model?: string }>(
+        resumeSessionId ? "thread/resume" : "thread/start",
+        params
+      );
+      const threadId = res.thread?.id;
+      if (!threadId || (resumeSessionId && threadId !== resumeSessionId)) {
+        throw new HeadlessSessionError("PROTOCOL_ERROR", "codex app-server did not return the requested thread");
+      }
+      this.releaseConversation = reservation ?? this.ctx.manager.reserveConversation(namespace, threadId);
+      this.threadId = threadId;
+      this.threadModel = typeof res.model === "string" ? res.model : undefined;
+      this.runtime.attachThread(threadId, this.threadHandler);
+    } catch (cause) {
+      reservation?.();
+      throw cause;
     }
-    this.threadId = threadId;
-    this.threadModel = typeof res.model === "string" ? res.model : undefined;
-    this.runtime.attachThread(threadId, this.threadHandler);
   }
 
   private async resetConversation(): Promise<void> {
@@ -596,14 +611,17 @@ export class CodexAppServerSession implements HeadlessSession {
   private async releaseThread(): Promise<void> {
     const threadId = this.threadId;
     this.threadId = null;
-    if (!threadId || !this.runtime.alive) {
-      return;
-    }
-    this.runtime.detachThread(threadId);
+    const release = this.releaseConversation;
+    this.releaseConversation = undefined;
     try {
-      await this.runtime.request("thread/unsubscribe", { threadId });
+      if (threadId && this.runtime.alive) {
+        this.runtime.detachThread(threadId);
+        await this.runtime.request("thread/unsubscribe", { threadId });
+      }
     } catch {
       // The thread may already be gone; releasing must not fail.
+    } finally {
+      release?.();
     }
   }
 
@@ -620,10 +638,10 @@ export class CodexAppServerSession implements HeadlessSession {
     }
   }
 
-  private releaseLeaseOnce(): void {
+  private async releaseLeaseOnce(): Promise<void> {
     if (!this.released) {
       this.released = true;
-      this.releaseLease();
+      await this.releaseLease();
     }
   }
 

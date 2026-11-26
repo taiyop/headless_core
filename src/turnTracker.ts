@@ -1,3 +1,4 @@
+import type { CompletionMetadata } from "./conversation.js";
 import { HeadlessSessionError } from "./errors.js";
 import type { AgentSpec, HeadlessError, HeadlessSessionRunOptions, ProgressEvent } from "./types.js";
 
@@ -22,7 +23,8 @@ export type TurnSettlement = {
   /** Whether the caller was cut off by abort/timeout. */
   readonly interrupted: boolean;
   /** Terminal success observed from the agent. */
-  complete(output: string): void;
+  complete(output: string, metadata?: CompletionMetadata): void;
+  readonly metadata: CompletionMetadata;
   /** Terminal failure observed from the agent. */
   fail(error: HeadlessSessionError): void;
   /**
@@ -60,6 +62,7 @@ export function startTurn(options: {
   });
 
   let resultSettled = false;
+  let completionMetadata: CompletionMetadata = {};
   let doneResolved = false;
   let interrupted = false;
 
@@ -113,8 +116,14 @@ export function startTurn(options: {
     get interrupted() {
       return interrupted;
     },
-    complete(output) {
-      settleResult(() => resolveResult(output));
+    get metadata() {
+      return completionMetadata;
+    },
+    complete(output, metadata) {
+      settleResult(() => {
+        completionMetadata = metadata ?? {};
+        resolveResult(output);
+      });
       finishDone();
     },
     fail(error) {

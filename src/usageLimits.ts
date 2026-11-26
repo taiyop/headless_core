@@ -93,7 +93,7 @@ async function fetchCodexRateLimits(ctx: SessionContext): Promise<CodexRateLimit
   try {
     return await runtime.request<CodexRateLimitsResponse>("account/rateLimits/read");
   } finally {
-    ctx.manager.release(key, runtime);
+    await ctx.manager.release(key, runtime);
   }
 }
 
