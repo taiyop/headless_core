@@ -8,7 +8,8 @@ import type {
   SDKMessage,
   SDKUserMessage
 } from "@anthropic-ai/claude-agent-sdk";
-import { ClaudeStreamConverter, resolveTools, type ResolvedTools } from "./claudeTools.js";
+import { ClaudeStreamConverter, type ResolvedTools } from "./claudeTools.js";
+import { claudeSandboxOptions, type ResolvedSandbox } from "./sandbox.js";
 import { debugEvent } from "./progress.js";
 import { parseRequestedEffort, unsupportedEffort } from "./effort.js";
 import { HeadlessSessionError } from "./errors.js";
@@ -308,19 +309,26 @@ export class ClaudeSdkSession implements HeadlessSession {
   private model: string | undefined;
   private effort: SdkEffortLevel | undefined;
   private models: ModelInfo[] | undefined;
-  private readonly tools: ResolvedTools | undefined;
+  private readonly execution: ClaudeSdkOptions;
 
   private constructor(
     private readonly ctx: SessionContext,
-    private agent: AgentSpec
+    private agent: AgentSpec,
+    sandbox: ResolvedSandbox
   ) {
-    this.tools = resolveTools(agent);
+    const { tools, settings, strictMcpConfig } = claudeSandboxOptions(agent, sandbox);
+    this.execution = {
+      ...sdkToolOptions(tools),
+      ...(settings ? { sandbox: settings } : {}),
+      ...(strictMcpConfig ? { strictMcpConfig } : {}),
+      ...(sandbox.directories.length ? { additionalDirectories: sandbox.directories } : {})
+    };
     this.model = normalizeModel(agent.model);
     this.effort = toSdkEffort(this.model, parseRequestedEffort(agent.reasoningEffort));
   }
 
-  static async create(ctx: SessionContext, agent: AgentSpec): Promise<ClaudeSdkSession> {
-    const session = new ClaudeSdkSession(ctx, agent);
+  static async create(ctx: SessionContext, agent: AgentSpec, sandbox: ResolvedSandbox): Promise<ClaudeSdkSession> {
+    const session = new ClaudeSdkSession(ctx, agent, sandbox);
     await session.startRuntime();
     try {
       if (session.effort) {
@@ -414,7 +422,7 @@ export class ClaudeSdkSession implements HeadlessSession {
   private async startRuntime(): Promise<void> {
     const key = claudeSdkRuntimeKey();
     const options: ClaudeSdkOptions = {
-      ...sdkToolOptions(this.tools),
+      ...this.execution,
       includePartialMessages: true,
       // Conversations live only in the running process, like the other
       // persistent transports.
@@ -581,7 +589,9 @@ function sdkToolOptions(tools: ResolvedTools | undefined): ClaudeSdkOptions {
     return { tools: [], permissionMode: "dontAsk" };
   }
   return {
-    tools: tools.allow,
+    tools: tools.allow.length === 1 && tools.allow[0] === "default"
+      ? { type: "preset", preset: "claude_code" }
+      : tools.allow,
     permissionMode: tools.permissionMode,
     ...(tools.allowedRules.length ? { allowedTools: tools.allowedRules } : {}),
     ...(tools.permissionMode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),

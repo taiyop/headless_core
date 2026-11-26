@@ -2,10 +2,12 @@ export {
   EffortError,
   HeadlessSessionError,
   ModelAvailabilityError,
+  SandboxError,
   ToolsError,
   type EffortErrorCode,
   type HeadlessSessionErrorCode,
   type ModelAvailabilityErrorCode,
+  type SandboxErrorCode,
   type ToolsErrorCode
 } from "./errors.js";
 export { createHeadlessCore } from "./headlessCore.js";
@@ -24,6 +26,7 @@ export {
   type AgentSpec,
   type AgentTransport,
   type AgentUsageLimits,
+  type CodexSandboxMode,
   type CreateSessionOptions,
   type Effort,
   type EffortLevel,
@@ -47,6 +50,7 @@ export {
   type ProgressEvent,
   type ProgressSnapshot,
   type RunState,
+  type SandboxMode,
   type ToolKind,
   type ToolPermissionMode,
   type ToolsSpec,

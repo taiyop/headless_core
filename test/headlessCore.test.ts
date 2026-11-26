@@ -1,12 +1,14 @@
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createHeadlessCore,
   DEFAULT_MODEL_ID,
   DEFAULT_REASONING_EFFORT_ID,
   EffortError,
+  SandboxError,
+  type AgentSpec,
   type ProgressEvent
 } from "../src/index.js";
 
@@ -120,6 +122,48 @@ describe("createHeadlessCore", () => {
     })));
     expect(results.map((result) => JSON.parse(result))).toEqual([["a", "base", null], ["b", "base", "keep"]]);
     expect(env.REMOVE_ME).toBe("keep");
+  });
+
+  it("opts into workspace-write for codex CLI without enabling approvals", async () => {
+    const bin = await writeExecutable("fake-codex.mjs", `#!/usr/bin/env node\n${STRUCTURED_ECHO_ARGV}\n`);
+    const headless = createHeadlessCore({ env: { ...process.env, CODEX_BIN: bin } });
+    const output = await headless.run({
+      agent: { provider: "codex", sandbox: "workspace-write", writableDirs: ["../git metadata"] },
+      cwd: tmpDir,
+      prompt: "edit"
+    });
+
+    expect(JSON.parse(output)).toEqual([
+      "exec",
+      "--json",
+      "--config",
+      'approval_policy="never"',
+      "--sandbox",
+      "workspace-write",
+      "--add-dir",
+      path.resolve(tmpDir, "../git metadata"),
+      "--skip-git-repo-check",
+      "--color",
+      "never",
+      "edit"
+    ]);
+  });
+
+  it.each([
+    {
+      agent: { provider: "codex", sandbox: "danger-full-access" as unknown as AgentSpec["sandbox"] },
+      code: "INVALID_SANDBOX"
+    },
+    { agent: { provider: "grok", sandbox: "workspace-write" }, code: "UNSUPPORTED_SANDBOX" },
+    { agent: { provider: "codex", sandbox: "read-only", writableDirs: ["."] }, code: "INVALID_SANDBOX" },
+    { agent: { provider: "claude", sandbox: "read-only", tools: { allow: ["Bash"] } }, code: "INVALID_SANDBOX" }
+  ] satisfies { agent: AgentSpec; code: string }[])("rejects $code before running fallback", async ({ agent, code }) => {
+    const headless = createHeadlessCore();
+    const onFallback = vi.fn(() => ({ type: "final" as const, output: "fallback" }));
+
+    await expect(headless.run({ agent, prompt: "hello", onFallback })).rejects.toThrow(SandboxError);
+    await expect(headless.createSession({ agent })).rejects.toMatchObject({ code });
+    expect(onFallback).not.toHaveBeenCalled();
   });
 
   it("omits reasoning effort args when the default reasoning effort is selected", async () => {

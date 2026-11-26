@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { parseRequestedEffort, unsupportedEffort } from "./effort.js";
 import { HeadlessSessionError } from "./errors.js";
+import { codexSandboxMode, type ResolvedSandbox } from "./sandbox.js";
 import { CodexAppServerProgress } from "./codexProgress.js";
 import { JsonRpcPeer } from "./jsonRpc.js";
 import { debugEvent } from "./progress.js";
@@ -282,7 +283,7 @@ export class CodexAppServerRuntime implements PersistentRuntime {
   }
 
   /**
-   * Headless sessions run read-only with approvalPolicy "never". Any approval
+   * Headless sessions use approvalPolicy "never". Any approval
    * or elicitation request that still arrives is declined so the agent never
    * blocks on a prompt nobody can answer.
    */
@@ -296,7 +297,7 @@ export class CodexAppServerRuntime implements PersistentRuntime {
         return { permissions: {}, scope: "turn" };
       case "applyPatchApproval":
       case "execCommandApproval":
-        return { decision: { denied: { rejection: "headless_core sessions are read-only" } } };
+        return { decision: { denied: { rejection: "headless_core sessions do not grant approvals" } } };
       case "item/tool/requestUserInput":
         return { answers: {} };
       case "item/tool/call":
@@ -339,6 +340,7 @@ export class CodexAppServerSession implements HeadlessSession {
     private readonly runtime: CodexAppServerRuntime,
     private readonly ctx: SessionContext,
     private agent: AgentSpec,
+    private readonly sandbox: ResolvedSandbox,
     private readonly releaseLease: () => void
   ) {
     this.model = normalize(agent.model, DEFAULT_MODEL_ID);
@@ -355,10 +357,11 @@ export class CodexAppServerSession implements HeadlessSession {
     runtime: CodexAppServerRuntime,
     ctx: SessionContext,
     agent: AgentSpec,
+    sandbox: ResolvedSandbox,
     releaseLease: () => void
   ): Promise<CodexAppServerSession> {
     try {
-      const session = new CodexAppServerSession(runtime, ctx, agent, releaseLease);
+      const session = new CodexAppServerSession(runtime, ctx, agent, sandbox, releaseLease);
       await session.startThread();
       return session;
     } catch (cause) {
@@ -561,13 +564,13 @@ export class CodexAppServerSession implements HeadlessSession {
   private async startThread(): Promise<void> {
     const params: Record<string, unknown> = {
       cwd: this.ctx.cwd,
-      // Headless parity with `codex exec --sandbox read-only` +
-      // approval_policy="never". Threads are ephemeral: headless
-      // conversations are never resumed or listed.
       approvalPolicy: "never",
-      sandbox: "read-only",
+      sandbox: codexSandboxMode(this.sandbox),
       ephemeral: true
     };
+    if (this.sandbox.directories.length) {
+      params.config = { sandbox_workspace_write: { writable_roots: this.sandbox.directories } };
+    }
     if (this.model) {
       params.model = this.model;
     }

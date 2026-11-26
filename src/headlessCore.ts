@@ -20,7 +20,8 @@ import { GrokAcpRuntime, GrokAcpSession, grokAcpRuntimeKey } from "./grokAcp.js"
 import { parseRequestedEffort, unsupportedEffort } from "./effort.js";
 import { AgyStreamConverter } from "./agyProgress.js";
 import { debugEvent, grokToolKind, grokToolResultText, type ProgressUpdate } from "./progress.js";
-import { EffortError, ToolsError } from "./errors.js";
+import { EffortError, SandboxError, ToolsError } from "./errors.js";
+import { claudeSandboxOptions, codexSandboxMode, resolveSandbox, type ResolvedSandbox } from "./sandbox.js";
 import { getAllUsageLimits, getUsageLimits } from "./usageLimits.js";
 import { agyModelIds, codexModelEffortLevels, devinModelVariantUids } from "./modelCatalog.js";
 import {
@@ -125,15 +126,16 @@ async function createSession(ctx: SessionContext, options: CreateSessionOptions)
   const transport = resolveTransport(agent);
   validateTransport(agent.provider, transport);
   resolveTools(agent);
+  const sandbox = resolveSandbox(agent, ctx.cwd);
 
   if (transport === "app-server") {
     const key = codexAppServerRuntimeKey(ctx.env);
     const runtime = await ctx.manager.acquire(key, () => CodexAppServerRuntime.start(ctx));
-    return CodexAppServerSession.create(runtime, ctx, agent, () => ctx.manager.release(key, runtime));
+    return CodexAppServerSession.create(runtime, ctx, agent, sandbox, () => ctx.manager.release(key, runtime));
   }
 
   if (transport === "sdk") {
-    return ClaudeSdkSession.create(ctx, agent);
+    return ClaudeSdkSession.create(ctx, agent, sandbox);
   }
 
   if (transport === "acp") {
@@ -157,6 +159,9 @@ async function createSession(ctx: SessionContext, options: CreateSessionOptions)
     return DevinAcpSession.create(runtime, ctx, agent, () => ctx.manager.release(key, runtime));
   }
 
+  if (agent.provider === "claude") {
+    claudeSandboxOptions(agent, sandbox);
+  }
   return new CliSession(agent, (runOptions) => runOnce(ctx, runOptions));
 }
 
@@ -170,9 +175,8 @@ async function runWithFallback(ctx: SessionContext, options: HeadlessRunOptions)
     try {
       return await runOnce(ctx, { ...options, agent, prompt });
     } catch (cause) {
-      // Effort/tools validation failures are request errors, not provider run
-      // failures: surface them typed and never route them through fallback.
-      if (cause instanceof EffortError || cause instanceof ToolsError) {
+      // Surface configuration errors directly before considering fallback.
+      if (cause instanceof EffortError || cause instanceof SandboxError || cause instanceof ToolsError) {
         throw cause;
       }
       const failure = toRunFailure(cause);
@@ -226,7 +230,8 @@ async function runOnce(ctx: SessionContext, options: HeadlessRunOptions): Promis
     return runPersistentOnce(ctx, options, timeoutMs);
   }
 
-  const spec = await commandFor(options.agent, options.prompt, ctx.env, timeoutMs);
+  const sandbox = resolveSandbox(options.agent, ctx.cwd);
+  const spec = await commandFor(options.agent, options.prompt, ctx.env, timeoutMs, sandbox);
   if (spec.stream) {
     return runStreamingCli(ctx, options, spec, spec.stream(), timeoutMs);
   }
@@ -407,15 +412,6 @@ function claudeStreamArgs(): string[] {
 }
 
 /**
- * Headless runs are text-in/text-out by default, so the agent must not use
- * tools. Otherwise it may try to write a file and stop to ask for permission
- * instead of printing the answer. Mirrors the codex read-only sandbox.
- */
-function claudeNoToolArgs(): string[] {
-  return ["--tools", ""];
-}
-
-/**
  * Opt-in tools. Anything not allowed is denied instead of prompting, because
  * a headless run has no approval surface.
  */
@@ -425,6 +421,7 @@ function claudeToolArgs(tools: ResolvedTools): string[] {
     tools.allow.join(","),
     "--permission-mode",
     tools.permissionMode,
+    ...(tools.permissionMode === "bypassPermissions" ? ["--allow-dangerously-skip-permissions"] : []),
     // Without this, --print waits forever on calls the mode would prompt for
     // (e.g. a non-edit Bash command under acceptEdits).
     "--permission-prompts",
@@ -451,7 +448,8 @@ async function commandFor(
   agent: AgentSpec,
   prompt: string,
   env: NodeJS.ProcessEnv,
-  timeoutMs: number
+  timeoutMs: number,
+  sandbox: ResolvedSandbox
 ): Promise<CommandSpec> {
   const provider = agent.provider;
   const modelId = agent.model && agent.model !== DEFAULT_MODEL_ID ? agent.model : undefined;
@@ -482,7 +480,8 @@ async function commandFor(
         'approval_policy="never"',
         ...(codexEffort ? ["--config", `model_reasoning_effort="${codexEffort}"`] : []),
         "--sandbox",
-        "read-only",
+        codexSandboxMode(sandbox),
+        ...sandbox.directories.flatMap((dir) => ["--add-dir", dir]),
         "--skip-git-repo-check",
         "--color",
         "never",
@@ -496,13 +495,16 @@ async function commandFor(
     if (effort && !CLAUDE_SUPPORTED_EFFORTS.includes(effort)) {
       throw unsupportedEffort("claude", modelId, effort, CLAUDE_SUPPORTED_EFFORTS);
     }
-    const tools = resolveTools(agent);
+    const { tools, settings, strictMcpConfig } = claudeSandboxOptions(agent, sandbox);
     return {
       command: env.CLAUDE_BIN || "claude",
       args: [
         "--print",
         ...claudeStreamArgs(),
-        ...(tools ? claudeToolArgs(tools) : claudeNoToolArgs()),
+        ...(tools ? claudeToolArgs(tools) : ["--tools", ""]),
+        ...(settings ? ["--settings", JSON.stringify({ sandbox: settings })] : []),
+        ...(strictMcpConfig ? ["--strict-mcp-config"] : []),
+        ...(sandbox.directories.length ? ["--add-dir", ...sandbox.directories] : []),
         ...modelArgs,
         ...(effort ? ["--effort", effort] : []),
         // `--tools`/`--allowedTools` are variadic and would swallow the prompt.

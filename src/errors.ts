@@ -81,3 +81,16 @@ export class ToolsError extends Error {
     this.code = code;
   }
 }
+
+export type SandboxErrorCode = "INVALID_SANDBOX" | "UNSUPPORTED_SANDBOX";
+
+/** Raised when an `agent.sandbox` value or provider is unsupported. */
+export class SandboxError extends Error {
+  readonly code: SandboxErrorCode;
+
+  constructor(code: SandboxErrorCode, message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "SandboxError";
+    this.code = code;
+  }
+}

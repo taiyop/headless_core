@@ -52,6 +52,11 @@ export type GetAvailableReasoningEffortOptionsOptions = {
  */
 export type AgentTransport = "cli" | "app-server" | "acp" | "sdk";
 
+export type SandboxMode = "read-only" | "workspace-write" | "full-access";
+
+/** Codex sandbox selections supported before full-access was added. */
+export type CodexSandboxMode = "read-only" | "workspace-write";
+
 export type AgentSpec = {
   provider: string;
   model?: string;
@@ -69,6 +74,10 @@ export type AgentSpec = {
    * opening a short-lived session; `createSession()` reuses them across runs.
    */
   transport?: AgentTransport;
+  /** Explicit execution policy. When omitted, the transport keeps its native default. */
+  sandbox?: SandboxMode;
+  /** Additional writable directories for workspace-write, resolved relative to cwd. */
+  writableDirs?: readonly string[];
   /**
    * Opt-in tool use (agent execution). claude only — any other provider
    * rejects it with a ToolsError (UNSUPPORTED_TOOLS). When omitted (or when

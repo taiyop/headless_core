@@ -132,7 +132,9 @@ describe("codex app-server sessions", () => {
 
     const log = await readLog();
     expect(log.filter((entry) => entry.method === "initialize")).toHaveLength(1);
-    expect(log.filter((entry) => entry.method === "thread/start")).toHaveLength(1);
+    const threadStarts = log.filter((entry) => entry.method === "thread/start");
+    expect(threadStarts).toHaveLength(1);
+    expect(threadStarts[0]?.params).toMatchObject({ sandbox: "read-only", approvalPolicy: "never" });
     const turnStart = log.find((entry) => entry.method === "turn/start");
     expect(turnStart?.params?.threadId).toBe("thread-1");
 
@@ -143,10 +145,17 @@ describe("codex app-server sessions", () => {
   it("honors headless.run() over a persistent transport", async () => {
     const { headless } = await setup();
     const output = await headless.run({
-      agent: { provider: "codex", transport: "app-server" },
+      agent: { provider: "codex", transport: "app-server", sandbox: "workspace-write" },
+      cwd: tmpDir,
       prompt: "oneshot"
     });
     expect(output).toBe("echo:oneshot");
+    const log = await readLog();
+    expect(log.find((entry) => entry.method === "thread/start")?.params).toMatchObject({
+      cwd: tmpDir,
+      sandbox: "workspace-write",
+      approvalPolicy: "never"
+    });
     await headless.shutdown();
   });
 
@@ -172,10 +181,10 @@ describe("codex app-server sessions", () => {
     }
   });
 
-  it("reset() swaps in a fresh thread on the same process", async () => {
+  it("reset() swaps in a fresh thread with the same sandbox on the same process", async () => {
     const { headless } = await setup();
     const session = await headless.createSession({
-      agent: { provider: "codex", transport: "app-server" }
+      agent: { provider: "codex", transport: "app-server", sandbox: "workspace-write" }
     });
     expect(await session.run({ prompt: "first" })).toBe("echo:first");
     const firstThread = session.id;
@@ -191,6 +200,8 @@ describe("codex app-server sessions", () => {
         (entry) => entry.method === "thread/unsubscribe" && entry.params?.threadId === firstThread
       )
     ).toBe(true);
+    expect(log.filter((entry) => entry.method === "thread/start").map((entry) => entry.params?.sandbox))
+      .toEqual(["workspace-write", "workspace-write"]);
     // Same process the whole time.
     expect(new Set(log.map((entry) => entry.pid)).size).toBe(1);
 
