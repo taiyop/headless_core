@@ -1,9 +1,10 @@
 import type * as acp from "@agentclientprotocol/sdk";
 import { HeadlessSessionError } from "./errors.js";
+import { parseRunUsage } from "./runUsage.js";
 import { resolveTransport } from "./runtimeManager.js";
 import type { CreateSessionOptions, ProgressEvent } from "./types.js";
 
-export type CompletionMetadata = Pick<ProgressEvent, "sessionId">;
+export type CompletionMetadata = Pick<ProgressEvent, "sessionId" | "usage">;
 
 export function resolveConversation(options: CreateSessionOptions) {
   const { agent, resumeSessionId, persistSession } = options;
@@ -82,4 +83,23 @@ export async function closeAcpSession(runtime: AcpSessionRuntime, sessionId: str
   } finally {
     runtime.detachSession(sessionId);
   }
+}
+
+export type AcpPromptResponse = { stopReason?: string; usage?: acp.Usage | null };
+
+export function acpPromptUsage(value: AcpPromptResponse["usage"], sessionCostUsd: number | undefined) {
+  const turnUsage = value ? parseRunUsage("turn", {
+    inputTokens: value.inputTokens,
+    outputTokens: value.outputTokens,
+    cachedInputTokens: value.cachedReadTokens,
+    cacheWriteInputTokens: value.cachedWriteTokens,
+    reasoningOutputTokens: value.thoughtTokens,
+    totalTokens: value.totalTokens
+  }) : undefined;
+  if (sessionCostUsd === undefined) {
+    return turnUsage;
+  }
+  return turnUsage
+    ? { ...turnUsage, costUsd: sessionCostUsd, costScope: "session" as const }
+    : { scope: "session" as const, costUsd: sessionCostUsd };
 }

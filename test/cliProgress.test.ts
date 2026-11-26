@@ -43,6 +43,13 @@ describe("claude cli fixtures", () => {
     const { events, output } = convertFixture("claude-cli/tools.jsonl", converter);
     expect(converter.error()).toBeUndefined();
     expect(output).toContain("# Sample Project");
+    expect(converter.metadata()).toEqual({
+      sessionId: "561303d3-3766-4921-a881-cd93db504404",
+      usage: {
+        scope: "turn", inputTokens: 6, outputTokens: 408, cachedInputTokens: 17941,
+        cacheWriteInputTokens: 6582, reasoningOutputTokens: 79, costUsd: 0.0644282, costScope: "session"
+      }
+    });
     expectConformance(events, output ?? "");
     // claude 2.1.312 streams thinking_delta with an empty `thinking` (display
     // "updates"): there is no thinking text to report, and no empty thoughts.

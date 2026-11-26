@@ -135,7 +135,10 @@ const finishPrompt = (sessionId) => {
     return;
   }
   pendingPrompts.delete(sessionId);
-  respond(pending.id, { stopReason: "end_turn" });
+  notify("session/update", { sessionId, update: {
+    sessionUpdate: "usage_update", used: 15, size: 1000, cost: { currency: "USD", amount: 0.004 }
+  } });
+  respond(pending.id, { stopReason: "end_turn", usage: { inputTokens: 9, outputTokens: 6, totalTokens: 15 } });
 };
 
 readline

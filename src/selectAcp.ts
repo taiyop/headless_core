@@ -1,4 +1,5 @@
-import { closeAcpSession, openAcpSession, type Conversation } from "./conversation.js";
+import { acpPromptUsage, closeAcpSession, openAcpSession, type AcpPromptResponse, type Conversation } from "./conversation.js";
+import { withUsage } from "./runUsage.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { Readable, Writable } from "node:stream";
 import type * as acp from "@agentclientprotocol/sdk";
@@ -475,7 +476,7 @@ export class SelectAcpSession implements HeadlessSession {
     });
     this.activeTurn = settlement;
 
-    const prompt = this.runtime.agent.request<{ stopReason?: string }>("session/prompt", {
+    const prompt = this.runtime.agent.request<AcpPromptResponse>("session/prompt", {
       sessionId,
       prompt: [{ type: "text", text: options.prompt }]
     });
@@ -514,7 +515,7 @@ export class SelectAcpSession implements HeadlessSession {
     return settlement;
   }
 
-  private settlePrompt(settlement: TurnSettlement, response: { stopReason?: string }, sessionId: string): void {
+  private settlePrompt(settlement: TurnSettlement, response: AcpPromptResponse, sessionId: string): void {
     if (this.activeTurn !== settlement) {
       return;
     }
@@ -528,7 +529,10 @@ export class SelectAcpSession implements HeadlessSession {
       default:
         // end_turn / max_tokens / max_turn_requests: accumulated chunks are
         // the answer.
-        settlement.complete(this.accumulated, { sessionId });
+        settlement.complete(this.accumulated, {
+          sessionId,
+          ...withUsage(acpPromptUsage(response.usage, this.progress.sessionCostUsd))
+        });
     }
   }
 

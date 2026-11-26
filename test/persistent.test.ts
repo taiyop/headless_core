@@ -159,7 +159,7 @@ describe("codex app-server sessions", () => {
     await headless.shutdown();
   });
 
-  it("reopens a saved thread after closing the process", async () => {
+  it("reopens a saved thread after closing the process and reports completion usage", async () => {
     const { headless } = await setup();
     const options = {
       agent: { provider: "codex", transport: "app-server" as const, sandbox: "workspace-write" as const, writableDirs: ["extra"] },
@@ -167,9 +167,12 @@ describe("codex app-server sessions", () => {
     };
     const events: ProgressEvent[] = [];
     await expect(headless.run({
-      ...options, persistSession: true, prompt: "first", onProgress: (event) => void events.push(event)
-    })).resolves.toBe("echo:first");
-    expect(events.at(-1)).toMatchObject({ state: "completed", sessionId: "thread-1" });
+      ...options, persistSession: true, prompt: "USAGE", onProgress: (event) => void events.push(event)
+    })).resolves.toBe("echo:USAGE");
+    expect(events.at(-1)).toMatchObject({
+      state: "completed", sessionId: "thread-1",
+      usage: { scope: "session", inputTokens: 40, cachedInputTokens: 10, outputTokens: 6, totalTokens: 46 }
+    });
     const session = await headless.createSession({ ...options, resumeSessionId: events.at(-1)!.sessionId });
     expect(session.id).toBe("thread-1");
     await expectErrorCode(
@@ -178,6 +181,7 @@ describe("codex app-server sessions", () => {
     );
     await expect(session.run({ prompt: "again", onProgress: (event) => void events.push(event) })).resolves.toBe("echo:again");
     expect(events.at(-1)).toMatchObject({ state: "completed", sessionId: "thread-1" });
+    expect(events.at(-1)?.usage).toBeUndefined();
 
     const log = await readLog();
     const started = log.find((entry) => entry.method === "thread/start");
@@ -1164,7 +1168,10 @@ describe("grok acp sessions", () => {
     const events: ProgressEvent[] = [];
     await expect(second.run({ prompt: "next", onProgress: (event) => void events.push(event) })).resolves.toBe("echo:next");
     expect(deltasOf(events)).toBe("echo:next");
-    expect(events.at(-1)).toMatchObject({ state: "completed", sessionId });
+    expect(events.at(-1)).toMatchObject({
+      state: "completed", sessionId,
+      usage: { scope: "turn", inputTokens: 9, outputTokens: 6, totalTokens: 15, costUsd: 0.004, costScope: "session" }
+    });
     await second.close();
 
     const log = await readLog();

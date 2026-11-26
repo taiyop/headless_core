@@ -11,6 +11,7 @@ import type {
 import { ClaudeStreamConverter, type ResolvedTools } from "./claudeTools.js";
 import type { Conversation } from "./conversation.js";
 import { claudeSandboxOptions, type ResolvedSandbox } from "./sandbox.js";
+import { claudeResultMetadata } from "./runUsage.js";
 import { debugEvent } from "./progress.js";
 import { parseRequestedEffort, unsupportedEffort } from "./effort.js";
 import { HeadlessSessionError } from "./errors.js";
@@ -532,10 +533,7 @@ export class ClaudeSdkSession implements HeadlessSession {
       return;
     }
     if (message.subtype === "success" && !message.is_error) {
-      turn.complete(
-        (message.result || this.accumulated).trim(),
-        typeof message.session_id === "string" && message.session_id ? { sessionId: message.session_id } : undefined
-      );
+      turn.complete((message.result || this.accumulated).trim(), claudeResultMetadata(message));
       return;
     }
     if (turn.interrupted) {

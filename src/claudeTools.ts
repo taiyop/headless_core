@@ -1,3 +1,4 @@
+import { claudeResultMetadata } from "./runUsage.js";
 import { ToolsError } from "./errors.js";
 import {
   claudeToolKind,
@@ -255,9 +256,7 @@ export class ClaudeStreamConverter {
   }
 
   metadata() {
-    return this.result && typeof this.result.session_id === "string" && this.result.session_id
-      ? { sessionId: this.result.session_id }
-      : {};
+    return this.result ? claudeResultMetadata(this.result, this.provider === "claude") : {};
   }
 
   /** The final output once the `result` message arrived; streamed text when it carries none. */

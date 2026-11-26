@@ -38,10 +38,15 @@ const TOOL_CALL_FIELDS = ["title", "kind", "status", "locations", "rawInput", "r
  *   toolCallId; an update may arrive before its tool_call)
  * - `plan` -> `plan`
  *
- * Everything else (config/mode/command updates) yields nothing.
+ * Usage updates retain the reported USD total for the completion event.
  */
 export class AcpProgressConverter {
   private readonly calls = new Map<string, ToolCallState>();
+  private costUsd: number | undefined;
+
+  get sessionCostUsd(): number | undefined {
+    return this.costUsd;
+  }
 
   convert(update: unknown): ProgressUpdate[] {
     if (!isRecord(update)) {
@@ -59,6 +64,16 @@ export class AcpProgressConverter {
       case "tool_call":
       case "tool_call_update":
         return this.toolCall(update);
+      case "usage_update": {
+        const cost = update.cost;
+        if (
+          isRecord(cost) && cost.currency === "USD" &&
+          typeof cost.amount === "number" && Number.isFinite(cost.amount) && cost.amount >= 0
+        ) {
+          this.costUsd = cost.amount;
+        }
+        return [];
+      }
       case "plan": {
         if (!Array.isArray(update.entries)) {
           return [];
@@ -81,6 +96,7 @@ export class AcpProgressConverter {
   /** Drops per-call state; called when the turn ends. */
   reset(): void {
     this.calls.clear();
+    this.costUsd = undefined;
   }
 
   private toolCall(update: Record<string, unknown>): ProgressUpdate[] {

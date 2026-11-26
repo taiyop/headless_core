@@ -1,3 +1,5 @@
+import { parseRunUsage, withUsage } from "./runUsage.js";
+import type { RunUsage } from "./types.js";
 import {
   codexToolKind,
   describeToolUse,
@@ -80,6 +82,7 @@ export class CodexExecConverter {
   private failed: string | undefined;
   private completed = false;
   private sessionId: string | undefined;
+  private usage: RunUsage | undefined;
 
   convert(message: Record<string, unknown>): ProgressUpdate[] {
     switch (message.type) {
@@ -96,9 +99,20 @@ export class CodexExecConverter {
       case "turn.failed":
         this.failed = errorMessage(isRecord(message.error) ? message.error.message : undefined) ?? "codex turn failed";
         return [];
-      case "turn.completed":
+      case "turn.completed": {
         this.completed = true;
+        if (isRecord(message.usage)) {
+          this.usage = parseRunUsage("session", {
+            inputTokens: message.usage.input_tokens,
+            outputTokens: message.usage.output_tokens,
+            cachedInputTokens: message.usage.cached_input_tokens,
+            cacheWriteInputTokens: message.usage.cache_write_input_tokens,
+            reasoningOutputTokens: message.usage.reasoning_output_tokens,
+            totalTokens: message.usage.total_tokens
+          });
+        }
         return [];
+      }
       default:
         return [];
     }
@@ -113,7 +127,7 @@ export class CodexExecConverter {
   }
 
   metadata() {
-    return this.sessionId ? { sessionId: this.sessionId } : {};
+    return { ...(this.sessionId ? { sessionId: this.sessionId } : {}), ...withUsage(this.usage) };
   }
 
   private item(type: string, item: Record<string, unknown>): ProgressUpdate[] {

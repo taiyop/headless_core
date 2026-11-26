@@ -50,6 +50,7 @@ export {
   type ProgressEvent,
   type ProgressSnapshot,
   type RunState,
+  type RunUsage,
   type SandboxMode,
   type ToolKind,
   type ToolPermissionMode,

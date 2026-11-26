@@ -1,3 +1,4 @@
+import { parseRunUsage, withUsage } from "./runUsage.js";
 import {
   agyToolKind,
   describeToolUse,
@@ -70,7 +71,20 @@ export class AgyStreamConverter {
 
   metadata() {
     const result = this.result;
-    return result && typeof result.conversation_id === "string" ? { sessionId: result.conversation_id } : {};
+    if (!result) {
+      return {};
+    }
+    const usage = isRecord(result.usage) ? parseRunUsage("turn", {
+      inputTokens: result.usage.input_tokens,
+      outputTokens: result.usage.output_tokens,
+      cachedInputTokens: result.usage.cache_read_tokens,
+      reasoningOutputTokens: result.usage.thinking_tokens,
+      totalTokens: result.usage.total_tokens
+    }) : undefined;
+    return {
+      ...(typeof result.conversation_id === "string" ? { sessionId: result.conversation_id } : {}),
+      ...withUsage(usage)
+    };
   }
 
   private tool(step: Record<string, unknown>): ProgressUpdate[] {

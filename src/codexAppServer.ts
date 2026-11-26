@@ -2,10 +2,11 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { parseRequestedEffort, unsupportedEffort } from "./effort.js";
 import { HeadlessSessionError } from "./errors.js";
 import type { Conversation } from "./conversation.js";
+import { parseRunUsage, withUsage } from "./runUsage.js";
 import { codexSandboxMode, type ResolvedSandbox } from "./sandbox.js";
 import { CodexAppServerProgress } from "./codexProgress.js";
 import { JsonRpcPeer } from "./jsonRpc.js";
-import { debugEvent } from "./progress.js";
+import { debugEvent, isRecord } from "./progress.js";
 import {
   CONTROL_REQUEST_TIMEOUT_MS,
   runtimeEnvironmentKey,
@@ -19,7 +20,8 @@ import {
   type Effort,
   type HeadlessSession,
   type HeadlessSessionRunOptions,
-  type ModelCandidate
+  type ModelCandidate,
+  type RunUsage
 } from "./types.js";
 
 const RUNTIME_KEY_PREFIX = "codex:app-server";
@@ -32,6 +34,7 @@ type CodexThreadHandler = {
   /** Item, reasoning and plan notifications, converted by the session. */
   progress(turnId: string, method: string, params: Record<string, unknown>): void;
   turnCompleted(turn: CodexTurn): void;
+  tokenUsage(turnId: string, total: Record<string, unknown>): void;
   turnError(turnId: string | undefined, message: string, willRetry: boolean): void;
 };
 
@@ -265,6 +268,12 @@ export class CodexAppServerRuntime implements PersistentRuntime {
         }
         return;
       }
+      case "thread/tokenUsage/updated": {
+        if (handler && typeof p.turnId === "string" && isRecord(p.tokenUsage) && isRecord(p.tokenUsage.total)) {
+          handler.tokenUsage(p.turnId, p.tokenUsage.total);
+        }
+        return;
+      }
       case "turn/completed": {
         handler?.turnCompleted((p.turn ?? {}) as CodexTurn);
         return;
@@ -330,6 +339,7 @@ export class CodexAppServerSession implements HeadlessSession {
   private activeTurnId: string | undefined;
   private activeTurnOptions: HeadlessSessionRunOptions | undefined;
   private accumulated = "";
+  private usage: RunUsage | undefined;
   private progress = new CodexAppServerProgress();
   private model: string | undefined;
   private effort: string | undefined;
@@ -491,6 +501,7 @@ export class CodexAppServerSession implements HeadlessSession {
     }
 
     this.accumulated = "";
+    this.usage = undefined;
     this.progress = new CodexAppServerProgress();
     const settlement = startTurn({
       timeoutMs: options.timeoutMs ?? this.ctx.timeoutMs,
@@ -540,6 +551,18 @@ export class CodexAppServerSession implements HeadlessSession {
         emitSessionProgress(this.activeTurnOptions, this.agent, { state: "running", ...update });
       }
     },
+    tokenUsage: (turnId, total) => {
+      if (turnId === this.activeTurnId) {
+        this.usage = parseRunUsage("session", {
+          inputTokens: total.inputTokens,
+          outputTokens: total.outputTokens,
+          cachedInputTokens: total.cachedInputTokens,
+          cacheWriteInputTokens: total.cacheWriteInputTokens,
+          reasoningOutputTokens: total.reasoningOutputTokens,
+          totalTokens: total.totalTokens
+        });
+      }
+    },
     turnCompleted: (turn) => {
       if (turn.id !== this.activeTurnId || !this.activeTurn) {
         return;
@@ -547,7 +570,8 @@ export class CodexAppServerSession implements HeadlessSession {
       const settlement = this.activeTurn;
       if (turn.status === "completed") {
         settlement.complete(finalAgentMessage(turn) || this.accumulated, {
-          sessionId: this.threadId ?? undefined
+          sessionId: this.threadId ?? undefined,
+          ...withUsage(this.usage)
         });
       } else if (turn.status === "interrupted") {
         settlement.fail(new HeadlessSessionError("REQUEST_ABORTED", "Turn interrupted"));

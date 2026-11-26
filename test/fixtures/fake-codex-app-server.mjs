@@ -132,6 +132,17 @@ readline
         const turnId = `turn-${++turnSeq}`;
         const threadId = params.threadId;
         const prompt = (params.input ?? []).map((input) => input.text ?? "").join("");
+        if (prompt === "USAGE") {
+          const text = "echo:USAGE";
+          const total = { inputTokens: 40, cachedInputTokens: 10, outputTokens: 6, totalTokens: 46 };
+          process.stdout.write([
+            { id, result: { turn: { id: turnId, status: "inProgress", items: [] } } },
+            { method: "thread/tokenUsage/updated", params: { threadId, turnId, tokenUsage: { total } } },
+            { method: "item/agentMessage/delta", params: { threadId, turnId, itemId: "answer", delta: text } },
+            { method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed", items: [] } } }
+          ].map((event) => JSON.stringify(event)).join("\n") + "\n");
+          return;
+        }
         respond(id, { turn: { id: turnId, status: "inProgress", items: [] } });
 
         if (prompt === "KILL") {

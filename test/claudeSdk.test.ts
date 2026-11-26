@@ -101,7 +101,10 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
             session_id: sessionId
           };
         }
-        yield { type: "result", subtype: "success", is_error: false, result: reply, session_id: sessionId };
+        yield {
+          type: "result", subtype: "success", is_error: false, result: reply, session_id: sessionId,
+          total_cost_usd: 0.02, usage: { input_tokens: 5, output_tokens: 10, cache_read_input_tokens: 4 }
+        };
       }
     }
 
@@ -179,7 +182,7 @@ describe("claude sdk sessions", () => {
     });
   });
 
-  it("resumes a persisted query with its native id", async () => {
+  it("resumes a persisted query with its native id and reports token usage and cost", async () => {
     const options = {
       agent: { provider: "claude", transport: "sdk" as const, sandbox: "workspace-write" as const, writableDirs: ["extra"] },
       env: { JOB_ID: "sdk-job" }
@@ -199,7 +202,10 @@ describe("claude sdk sessions", () => {
       permissionMode: "acceptEdits", sandbox: { enabled: true, allowUnsandboxedCommands: false }
     });
     expect(fake.queries[1]!.options.sessionId).toBeUndefined();
-    expect(events.at(-1)).toMatchObject({ state: "completed", sessionId });
+    expect(events.at(-1)).toMatchObject({
+      state: "completed", sessionId,
+      usage: { scope: "turn", inputTokens: 5, outputTokens: 10, cachedInputTokens: 4, costUsd: 0.02, costScope: "session" }
+    });
   });
 
   it("keeps one query across turns and replaces it on reset()", async () => {

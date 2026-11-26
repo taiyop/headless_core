@@ -108,22 +108,6 @@ describe("createHeadlessCore", () => {
     ]);
   });
 
-  it("merges each CLI run's environment without mutating core settings", async () => {
-    const bin = await writeExecutable("fake-codex-env.mjs", [
-      "#!/usr/bin/env node",
-      structuredEcho("JSON.stringify([process.env.JOB_ID, process.env.INHERITED, process.env.REMOVE_ME])")
-    ].join("\n"));
-    const env = { ...process.env, CODEX_BIN: bin, INHERITED: "base", REMOVE_ME: "keep" };
-    const core = createHeadlessCore({ env });
-    const results = await Promise.all(["a", "b"].map((job) => core.run({
-      agent: { provider: "codex" },
-      env: { JOB_ID: job, ...(job === "a" ? { REMOVE_ME: undefined } : {}) },
-      prompt: "env"
-    })));
-    expect(results.map((result) => JSON.parse(result))).toEqual([["a", "base", null], ["b", "base", "keep"]]);
-    expect(env.REMOVE_ME).toBe("keep");
-  });
-
   it("opts into workspace-write for codex CLI without enabling approvals", async () => {
     const bin = await writeExecutable("fake-codex.mjs", `#!/usr/bin/env node\n${STRUCTURED_ECHO_ARGV}\n`);
     const headless = createHeadlessCore({ env: { ...process.env, CODEX_BIN: bin } });
@@ -166,6 +150,22 @@ describe("createHeadlessCore", () => {
     expect(onFallback).not.toHaveBeenCalled();
   });
 
+  it("merges each CLI run's environment without mutating core settings", async () => {
+    const bin = await writeExecutable("fake-codex-env.mjs", [
+      "#!/usr/bin/env node",
+      structuredEcho("JSON.stringify([process.env.JOB_ID, process.env.INHERITED, process.env.REMOVE_ME])")
+    ].join("\n"));
+    const env = { ...process.env, CODEX_BIN: bin, INHERITED: "base", REMOVE_ME: "keep" };
+    const core = createHeadlessCore({ env });
+    const results = await Promise.all(["a", "b"].map((job) => core.run({
+      agent: { provider: "codex" },
+      env: { JOB_ID: job, ...(job === "a" ? { REMOVE_ME: undefined } : {}) },
+      prompt: "env"
+    })));
+    expect(results.map((result) => JSON.parse(result))).toEqual([["a", "base", null], ["b", "base", "keep"]]);
+    expect(env.REMOVE_ME).toBe("keep");
+  });
+
   it("reopens a CLI session, tracks its id and clears it on reset", async () => {
     const bin = await writeExecutable("fake-codex-resume.mjs", [
       "#!/usr/bin/env node",
@@ -184,7 +184,10 @@ describe("createHeadlessCore", () => {
       onProgress: (event) => void events.push(event)
     });
     expect(output).toContain("--sandbox|danger-full-access");
-    expect(events.at(-1)).toMatchObject({ state: "completed", sessionId: "new-id" });
+    expect(events.at(-1)).toMatchObject({
+      state: "completed", sessionId: "new-id",
+      usage: { scope: "session", inputTokens: 20, cachedInputTokens: 0, outputTokens: 3 }
+    });
 
     const session = await createHeadlessCore({ env }).createSession({ agent, resumeSessionId: events.at(-1)!.sessionId });
     expect(await session.run({ prompt: "-follow-up" })).toContain("resume|new-id|--|-follow-up");

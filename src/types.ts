@@ -267,10 +267,27 @@ export type HeadlessRunOptions = ConversationOptions & {
 
 export type RunState = "starting" | "running" | "fallback" | "completed" | "failed";
 
+/** Provider-reported usage for a completed turn or the entire conversation. */
+export type RunUsage = {
+  scope: "turn" | "session";
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedInputTokens?: number;
+  cacheWriteInputTokens?: number;
+  reasoningOutputTokens?: number;
+  totalTokens?: number;
+  /** Provider-reported estimate in USD. */
+  costUsd?: number;
+  /** Set when the reported cost covers a different scope than the token counts. */
+  costScope?: "turn" | "session";
+};
+
 export type ProgressEvent = {
   state: RunState;
   /** Conversation id reported by the transport on completion, when available. */
   sessionId?: string;
+  /** Usage reported by the transport on completion, when available. */
+  usage?: RunUsage;
   message?: string;
   /**
    * - `running`: an incremental chunk (delta) of output. Concatenate the
