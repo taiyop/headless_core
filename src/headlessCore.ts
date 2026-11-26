@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import { AgyAcpRuntime, AgyAcpSession, agyAcpRuntimeKey } from "./agyAcp.js";
 import { resolveAgyEffort } from "./agyModel.js";
 import { ClaudeSdkSession } from "./claudeSdk.js";
@@ -74,19 +75,19 @@ type RunFailure = {
 
 export function createHeadlessCore(config: HeadlessCoreConfig = {}): HeadlessCore {
   const manager = new RuntimeManager();
-  const contextFor = (cwd?: string): SessionContext => ({
-    cwd: cwd ?? config.cwd ?? process.cwd(),
-    env: config.env ?? process.env,
+  const contextFor = (cwd?: string, env?: NodeJS.ProcessEnv): SessionContext => ({
+    cwd: resolve(cwd ?? config.cwd ?? process.cwd()),
+    env: mergeEnvironment(config.env ?? process.env, env),
     timeoutMs: config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     manager
   });
 
   return {
     async run(options) {
-      return runWithFallback(contextFor(options.cwd), options);
+      return runWithFallback(contextFor(options.cwd, options.env), options);
     },
     async createSession(options) {
-      return createSession(contextFor(options.cwd), options);
+      return createSession(contextFor(options.cwd, options.env), options);
     },
     async getUsageLimits(options) {
       return getUsageLimits(contextFor(), options.agent);
@@ -98,6 +99,19 @@ export function createHeadlessCore(config: HeadlessCoreConfig = {}): HeadlessCor
       await manager.shutdown();
     }
   };
+}
+
+function mergeEnvironment(base: NodeJS.ProcessEnv, overrides: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = Object.create(null);
+  for (const [key, value] of [...Object.entries(base), ...Object.entries(overrides ?? {})]) {
+    const name = process.platform === "win32" ? key.toUpperCase() : key;
+    if (value === undefined) {
+      delete env[name];
+    } else {
+      env[name] = value;
+    }
+  }
+  return env;
 }
 
 async function createSession(ctx: SessionContext, options: CreateSessionOptions): Promise<HeadlessSession> {

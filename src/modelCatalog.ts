@@ -1,15 +1,17 @@
 import { spawn } from "node:child_process";
 import { parseAgyModels } from "./inspectors.js";
+import { runtimeEnvironmentKey } from "./runtimeManager.js";
 
 const CATALOG_COMMAND_TIMEOUT_MS = 10_000;
 
 /**
  * Provider capability snapshots fetched from agent CLIs. Results are cached
- * per binary for the process lifetime; a failed fetch is not cached so the
+ * per binary and environment; a failed fetch is not cached so the
  * next run retries, and callers must treat `null` as "capabilities unknown —
  * degrade to provider-side validation".
  */
 const catalogCache = new Map<string, Promise<unknown>>();
+const MAX_CACHED_CATALOGS = 64;
 
 function cachedCatalog<T>(key: string, load: () => Promise<T | null>): Promise<T | null> {
   const existing = catalogCache.get(key);
@@ -19,11 +21,19 @@ function cachedCatalog<T>(key: string, load: () => Promise<T | null>): Promise<T
   const pending = load().then(
     (value) => value,
     () => {
-      catalogCache.delete(key);
+      if (catalogCache.get(key) === pending) {
+        catalogCache.delete(key);
+      }
       return null;
     }
   );
   catalogCache.set(key, pending);
+  if (catalogCache.size > MAX_CACHED_CATALOGS) {
+    const oldestKey = catalogCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      catalogCache.delete(oldestKey);
+    }
+  }
   return pending;
 }
 
@@ -34,7 +44,7 @@ function cachedCatalog<T>(key: string, load: () => Promise<T | null>): Promise<T
  */
 export function codexModelEffortLevels(env: NodeJS.ProcessEnv): Promise<Map<string, string[]> | null> {
   const command = env.CODEX_BIN || "codex";
-  return cachedCatalog(`codex:${command}`, async () => {
+  return cachedCatalog(`codex:${command}:${runtimeEnvironmentKey(env)}`, async () => {
     const stdout = await runCatalogCommand(command, ["debug", "models"], env);
     const parsed = JSON.parse(stdout) as {
       models?: Array<{
@@ -65,7 +75,7 @@ export function codexModelEffortLevels(env: NodeJS.ProcessEnv): Promise<Map<stri
  */
 export function devinModelVariantUids(env: NodeJS.ProcessEnv): Promise<string[] | null> {
   const command = env.DEVIN_BIN || "devin";
-  return cachedCatalog(`devin:${command}`, async () => {
+  return cachedCatalog(`devin:${command}:${runtimeEnvironmentKey(env)}`, async () => {
     const stdout = await runCatalogCommand(command, ["models", "list", "--format", "json"], env);
     const parsed = JSON.parse(stdout) as {
       families?: Array<{ variants?: Array<{ model_uid?: unknown }> }>;
@@ -89,7 +99,7 @@ export function devinModelVariantUids(env: NodeJS.ProcessEnv): Promise<string[] 
  */
 export function agyModelIds(env: NodeJS.ProcessEnv): Promise<string[] | null> {
   const command = env.AGY_BIN || "agy";
-  return cachedCatalog(`agy:${command}`, async () => {
+  return cachedCatalog(`agy:${command}:${runtimeEnvironmentKey(env)}`, async () => {
     const stdout = await runCatalogCommand(command, ["models"], env);
     // Capability resolution needs slug-like ids (variant suffixes live on
     // ids); display names from older output formats are ignored here.

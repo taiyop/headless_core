@@ -6,6 +6,7 @@ import { parseRequestedEffort, unsupportedEffort } from "./effort.js";
 import { EffortError, HeadlessSessionError } from "./errors.js";
 import {
   CONTROL_REQUEST_TIMEOUT_MS,
+  runtimeEnvironmentKey,
   type PersistentRuntime,
   type SessionContext
 } from "./runtimeManager.js";
@@ -215,7 +216,7 @@ export class DevinAcpRuntime implements PersistentRuntime {
 }
 
 export function devinAcpRuntimeKey(env: NodeJS.ProcessEnv): string {
-  return `${RUNTIME_KEY_PREFIX}:${env.DEVIN_BIN || "devin"}`;
+  return `${RUNTIME_KEY_PREFIX}:${env.DEVIN_BIN || "devin"}:${runtimeEnvironmentKey(env)}`;
 }
 
 /**

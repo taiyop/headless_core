@@ -43,7 +43,7 @@ readline
     }
     const { id, method, params = {} } = message;
     if (method) {
-      log({ method, params, id });
+      log({ method, params, id, job: process.env.FAKE_JOB, inherited: process.env.FAKE_INHERITED });
     }
 
     switch (method) {

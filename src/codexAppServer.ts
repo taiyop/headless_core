@@ -6,6 +6,7 @@ import { JsonRpcPeer } from "./jsonRpc.js";
 import { debugEvent } from "./progress.js";
 import {
   CONTROL_REQUEST_TIMEOUT_MS,
+  runtimeEnvironmentKey,
   type PersistentRuntime,
   type SessionContext
 } from "./runtimeManager.js";
@@ -309,7 +310,7 @@ export class CodexAppServerRuntime implements PersistentRuntime {
 }
 
 export function codexAppServerRuntimeKey(env: NodeJS.ProcessEnv): string {
-  return `${RUNTIME_KEY_PREFIX}:${env.CODEX_BIN || "codex"}`;
+  return `${RUNTIME_KEY_PREFIX}:${env.CODEX_BIN || "codex"}:${runtimeEnvironmentKey(env)}`;
 }
 
 /**

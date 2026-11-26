@@ -106,6 +106,22 @@ describe("createHeadlessCore", () => {
     ]);
   });
 
+  it("merges each CLI run's environment without mutating core settings", async () => {
+    const bin = await writeExecutable("fake-codex-env.mjs", [
+      "#!/usr/bin/env node",
+      structuredEcho("JSON.stringify([process.env.JOB_ID, process.env.INHERITED, process.env.REMOVE_ME])")
+    ].join("\n"));
+    const env = { ...process.env, CODEX_BIN: bin, INHERITED: "base", REMOVE_ME: "keep" };
+    const core = createHeadlessCore({ env });
+    const results = await Promise.all(["a", "b"].map((job) => core.run({
+      agent: { provider: "codex" },
+      env: { JOB_ID: job, ...(job === "a" ? { REMOVE_ME: undefined } : {}) },
+      prompt: "env"
+    })));
+    expect(results.map((result) => JSON.parse(result))).toEqual([["a", "base", null], ["b", "base", "keep"]]);
+    expect(env.REMOVE_ME).toBe("keep");
+  });
+
   it("omits reasoning effort args when the default reasoning effort is selected", async () => {
     const bin = await writeExecutable(
       "fake-codex-default-reasoning-effort.mjs",

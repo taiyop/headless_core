@@ -6,6 +6,7 @@ import { parseRequestedEffort, unsupportedEffort } from "./effort.js";
 import { EffortError, HeadlessSessionError } from "./errors.js";
 import {
   CONTROL_REQUEST_TIMEOUT_MS,
+  runtimeEnvironmentKey,
   type PersistentRuntime,
   type SessionContext
 } from "./runtimeManager.js";
@@ -246,7 +247,7 @@ export class AgyAcpRuntime implements PersistentRuntime {
 }
 
 export function agyAcpRuntimeKey(env: NodeJS.ProcessEnv): string {
-  return `${RUNTIME_KEY_PREFIX}:${env.AGY_ACP_BIN || "agy_acp_server"}`;
+  return `${RUNTIME_KEY_PREFIX}:${env.AGY_ACP_BIN || "agy_acp_server"}:${runtimeEnvironmentKey(env)}`;
 }
 
 /**

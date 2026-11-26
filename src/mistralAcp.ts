@@ -1,5 +1,5 @@
 import { SelectAcpRuntime, SelectAcpSession } from "./selectAcp.js";
-import type { SessionContext } from "./runtimeManager.js";
+import { runtimeEnvironmentKey, type SessionContext } from "./runtimeManager.js";
 
 export const MistralAcpRuntime = {
   start: (ctx: SessionContext) => SelectAcpRuntime.start(ctx, {
@@ -9,5 +9,5 @@ export const MistralAcpRuntime = {
 };
 export const MistralAcpSession = SelectAcpSession;
 export function mistralAcpRuntimeKey(env: NodeJS.ProcessEnv): string {
-  return `mistral:acp:${env.VIBE_ACP_BIN || "vibe-acp"}`;
+  return `mistral:acp:${env.VIBE_ACP_BIN || "vibe-acp"}:${runtimeEnvironmentKey(env)}`;
 }

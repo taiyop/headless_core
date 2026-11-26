@@ -186,6 +186,8 @@ export type CreateSessionOptions = {
    * With tools enabled this is where the agent reads, writes and clones.
    */
   cwd?: string;
+  /** Overrides core environment variables for this run or session. Undefined removes a variable. */
+  env?: NodeJS.ProcessEnv;
 };
 
 export type HeadlessSessionRunOptions = {
@@ -210,7 +212,7 @@ export type ModelCandidate = {
  * A persistent conversation with an agent runtime.
  *
  * Sessions serialize turns: concurrent run() calls on the same session are
- * queued. Sessions sharing a provider/transport binary share one OS process.
+ * queued. Multiplexed transports share a process when their effective environment matches.
  */
 export type HeadlessSession = {
   readonly provider: string;
@@ -243,6 +245,8 @@ export type HeadlessRunOptions = {
    * With tools enabled this is where the agent reads, writes and clones.
    */
   cwd?: string;
+  /** Overrides core environment variables for this run or session. Undefined removes a variable. */
+  env?: NodeJS.ProcessEnv;
 };
 
 export type RunState = "starting" | "running" | "fallback" | "completed" | "failed";

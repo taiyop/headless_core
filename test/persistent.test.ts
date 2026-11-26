@@ -33,6 +33,8 @@ type LogEntry = {
   params?: Record<string, unknown>;
   result?: unknown;
   argv?: string[];
+  job?: string;
+  inherited?: string;
 };
 
 async function readLog(): Promise<LogEntry[]> {
@@ -146,6 +148,28 @@ describe("codex app-server sessions", () => {
     });
     expect(output).toBe("echo:oneshot");
     await headless.shutdown();
+  });
+
+  it("shares persistent processes only for equal merged environments", async () => {
+    const bin = await installFixture("fake-codex-app-server.mjs");
+    const core = createHeadlessCore({ env: { ...process.env, CODEX_BIN: bin, FAKE_LOG: logPath, FAKE_INHERITED: "base" } });
+    const agent = { provider: "codex", transport: "app-server" } as const;
+    try {
+      await Promise.all([
+        { FAKE_JOB: "one", FAKE_INHERITED: undefined },
+        { FAKE_INHERITED: undefined, FAKE_JOB: "one" },
+        { FAKE_JOB: "two" }
+      ].map((env) => core.createSession({ agent, env })));
+      const inits = (await readLog()).filter((entry) => entry.method === "initialize");
+      expect(inits).toHaveLength(2);
+      expect(inits).toEqual(expect.arrayContaining([
+        expect.objectContaining({ job: "one" }),
+        expect.objectContaining({ job: "two", inherited: "base" })
+      ]));
+      expect(inits.find((entry) => entry.job === "one")?.inherited).toBeUndefined();
+    } finally {
+      await core.shutdown();
+    }
   });
 
   it("reset() swaps in a fresh thread on the same process", async () => {

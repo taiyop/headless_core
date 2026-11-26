@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { HeadlessSessionError } from "./errors.js";
 import { AGENT_IDS, type AgentSpec, type AgentTransport } from "./types.js";
 
@@ -16,7 +17,7 @@ export type SessionContext = {
 
 /**
  * A persistent agent process plus its protocol connection. Runtimes are shared
- * by every session with the same provider/transport/binary and are shut down
+ * by sessions with the same provider/transport/binary and environment and are shut down
  * by the RuntimeManager when the last session closes.
  */
 export interface PersistentRuntime {
@@ -25,6 +26,12 @@ export interface PersistentRuntime {
   onExit(handler: (error: HeadlessSessionError) => void): void;
   /** Terminates the process. Idempotent. */
   close(): Promise<void>;
+}
+
+/** Partition shared child processes without embedding environment values in their keys. */
+export function runtimeEnvironmentKey(env: NodeJS.ProcessEnv): string {
+  const entries = Object.keys(env).sort().map((key) => [key, env[key]]);
+  return createHash("sha256").update(JSON.stringify(entries)).digest("hex");
 }
 
 const PERSISTENT_TRANSPORTS: Partial<Record<string, readonly AgentTransport[]>> = {
@@ -67,7 +74,7 @@ type Entry = {
 };
 
 /**
- * Owns persistent runtimes keyed by provider/transport/binary. Each session
+ * Owns persistent runtimes keyed by provider, transport and environment. Each session
  * holds one reference; the process is killed when the last reference is
  * released or shutdown() runs.
  */
