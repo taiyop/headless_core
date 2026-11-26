@@ -190,7 +190,7 @@ Closes all sessions and terminates every persistent agent process owned by this 
 | `claude` | `sdk` | Claude Agent SDK streaming-input query (`@anthropic-ai/claude-agent-sdk`) |
 | any | `cli` (default) | one-shot spawn per `run()` |
 
-Sessions that share the same provider/transport/binary share one OS process; each session owns its own conversation (a codex thread or an ACP session). Concurrent `run()` calls on the same session are serialized; different sessions run in parallel. The process exits when the last session closes.
+Codex app-server and ACP sessions share a process when they use the same provider, binary, and effective environment. A resumed Codex thread opens a fresh process so the requested execution settings apply. Calls on one session run in order, while separate sessions can run in parallel.
 
 ```ts
 const session = await headless.createSession({
@@ -245,7 +245,7 @@ await claude.close();
 await headless.shutdown();
 ```
 
-`session.run()` accepts `prompt`, `signal` (`AbortSignal`), `timeoutMs`, and `onProgress` — the same progress events as `headless.run()`. Abort and timeout cancel the remote turn (`turn/interrupt` / `session/cancel`), so the session stays reusable. The headless permission posture matches each provider's CLI path: codex threads run with `sandbox: "read-only"` and `approvalPolicy: "never"` (approval requests are declined automatically), devin sessions select the answer-only `ask` mode with permission requests denied by default, grok sessions run `grok agent --always-approve` (matching `grok --single` headless runs, which never pause for tool prompts) and auto-approve permission requests, and agy sessions select the most capable advertised mode (`accept-edits`, `auto_edit`, or `yolo` — the names differ per server build) and auto-approve permission requests (matching `agy --print --dangerously-skip-permissions`).
+`session.run()` accepts `prompt`, `signal` (`AbortSignal`), `timeoutMs`, and `onProgress` — the same progress events as `headless.run()`. Abort and timeout cancel the remote turn (`turn/interrupt` / `session/cancel`), so the session stays reusable. Headless permissions match each provider's CLI path. Codex threads use `agent.sandbox` (default `read-only`) and `approvalPolicy: "never"`. Devin sessions select the answer-only `ask` mode with permission requests denied by default. Grok sessions run `grok agent --always-approve` and auto-approve permission requests. Agy sessions select the most capable advertised mode (`accept-edits`, `auto_edit`, or `yolo`, depending on the server build) and auto-approve permission requests.
 
 The agy `acp` transport spawns the standalone `agy_acp_server` binary (the `antigravity-acp` ACP registry entry), not the `agy` CLI. It is resolved from `AGY_ACP_BIN`, or `agy_acp_server` / `agy_acp_server.par` on `PATH` (`agy_acp_server.exe` on Windows). Models and reasoning effort are applied through the session's ACP config options: a level-embedded variant id (`gemini-3-8-flash-low`) is selected when advertised, and in-range levels otherwise go to the session's effort option (`effort`, `thought_level`, ...).
 
@@ -280,7 +280,7 @@ The claude `sdk` transport runs [`@anthropic-ai/claude-agent-sdk`](https://www.n
 npm install @anthropic-ai/claude-agent-sdk
 ```
 
-Unlike the other persistent transports, each `sdk` session owns its own Claude Code process (one SDK query per conversation); `reset()` replaces that query and the session id changes. Authentication follows the SDK/Claude Code rules (`ANTHROPIC_API_KEY`, or an existing Claude Code login). The headless posture matches the claude `cli` path (`--tools ""`): built-in tools are disabled (`tools: []`), `permissionMode: "dontAsk"` denies anything not pre-approved, and `persistSession: false` keeps conversations in memory only (see Tool use to opt in to tools). Set `CLAUDE_SDK_BIN` to an installed `claude` to run it instead of the executable bundled with the SDK (`pathToClaudeCodeExecutable`). `setModel()` calls the query's `setModel()` and applies effort through `applyFlagSettings({ effortLevel })`; `default` clears either override. `getAvailableModels()` returns the SDK's `supportedModels()` catalog, and efforts are validated against each model's `supportedEffortLevels` before they are sent.
+Unlike the other persistent transports, each `sdk` session owns its own Claude Code process (one SDK query per conversation); `reset()` replaces that query and the session id changes. Authentication follows the SDK/Claude Code rules (`ANTHROPIC_API_KEY`, or an existing Claude Code login). The headless posture matches the claude `cli` path (`--tools ""`): built-in tools are disabled (`tools: []`), `permissionMode: "dontAsk"` denies anything not pre-approved, and the default `persistSession: false` keeps conversations in memory (see Tool use to opt in to tools). Set `CLAUDE_SDK_BIN` to an installed `claude` to run it instead of the executable bundled with the SDK (`pathToClaudeCodeExecutable`). `setModel()` calls the query's `setModel()` and applies effort through `applyFlagSettings({ effortLevel })`; `default` clears either override. `getAvailableModels()` returns the SDK's `supportedModels()` catalog, and efforts are validated against each model's `supportedEffortLevels` before they are sent.
 
 The grok `acp` transport spawns `grok agent --always-approve stdio` from the same Grok Build binary the `cli` transport uses (`grok` or `GROK_BIN`) — no separate server to install. It authenticates with the `cached_token` method (`~/.grok/auth.json`), so run `grok login` (or use the TUI) once first. `session/new` advertises a `models` catalog plus `model`/`reasoning_effort` config options: `setModel()` selects the model and applies the effort through the session's effort option, validated against the levels each model advertises (`low`/`medium`/`high`/`xhigh` on reasoning models). Passing `default` restores the model/effort the session started with.
 
@@ -308,6 +308,8 @@ Besides the answer text, `running` events carry what the agent is doing, in the 
 | `toolUse.title` | One human-readable line, e.g. `git status`, `src/index.ts`, a search query (at most `TOOL_TITLE_LIMIT` = 200 characters) |
 | `toolUse.locations` | Files the call reads or changes: `{ path, line? }[]` |
 | `toolUse.output` | The result as text, truncated to `TOOL_OUTPUT_LIMIT` (8192) characters |
+| `sessionId` | Provider conversation ID on `completed`, when available |
+| `usage` | Provider-reported token counts and USD cost on `completed`. Codex reports conversation totals with `scope: "session"`. Claude reports turn tokens and marks its cumulative estimate with `costScope: "session"`. Individual fields depend on the transport. |
 | `plan` | The agent's work plan, always the full current snapshot: `{ content, status: "pending" \| "in_progress" \| "completed", priority? }[]` |
 
 ```ts
@@ -403,6 +405,60 @@ const output = await headless.run({
 - Any other provider rejects `agent.tools` with `ToolsError` (`UNSUPPORTED_TOOLS`); a malformed spec raises `INVALID_TOOLS`. Neither is routed through `onFallback`.
 - Tool runs take longer than text answers — raise `timeoutMs` accordingly.
 
+## Sandbox and writable directories
+
+Codex (`cli`, `app-server`) and Claude (`cli`, `sdk`) accept `agent.sandbox`. Omitting it uses the existing provider defaults. Codex defaults to `read-only` and uses the `never` approval policy in all modes.
+
+| Mode | Codex | Claude |
+| --- | --- | --- |
+| `read-only` | Read-only filesystem sandbox | Read, Grep, and Glob under `dontAsk` |
+| `workspace-write` | Native workspace sandbox with optional extra writable roots | File editing under `acceptEdits` and Bash in Claude Code's OS sandbox |
+| `full-access` | `danger-full-access` | Default tools under `bypassPermissions` with the Bash sandbox disabled |
+
+Claude's restricted modes allow a subset of built-in tools and use strict MCP configuration. Use `agent.tools.allow` to narrow that subset. Claude's workspace mode requires an available OS sandbox. Provider-managed policies and built-in filesystem protections still apply. Other providers return `UNSUPPORTED_SANDBOX` for explicit modes. Invalid or conflicting settings return `INVALID_SANDBOX`.
+
+Additional `writableDirs` are absolute or relative to `cwd`. For a Git worktree, include the Git metadata directory when the agent needs to update it.
+
+```ts
+await headless.run({
+  agent: { provider: "codex", sandbox: "workspace-write", writableDirs: [gitCommonDir] },
+  cwd: worktreePath,
+  env: { JOB_ID: jobId },
+  prompt: "Fix the failing test and run it again."
+});
+```
+
+## Job environment and conversation history
+
+Pass `env` to `run()` or `createSession()` to override individual keys from the core environment, which defaults to `process.env`. An explicit `undefined` removes a key.
+
+Use `persistSession: true` to retain provider history. Save the `sessionId` from a `completed` event or read `session.id`. To reopen it, pass `resumeSessionId` with the same provider, transport, workspace, and history location.
+
+```ts
+const agent = { provider: "codex", transport: "app-server" } as const;
+let sessionId: string | undefined;
+await headless.run({
+  agent, cwd, persistSession: true, prompt: "Investigate the failing test.",
+  onProgress(event) {
+    if (event.state === "completed") sessionId = event.sessionId;
+  }
+});
+
+if (sessionId) {
+  await headless.run({
+    agent, cwd, resumeSessionId: sessionId, prompt: "Apply the fix we discussed."
+  });
+}
+```
+
+| Transport | History and resumption |
+| --- | --- |
+| Codex CLI, Claude CLI | Use the CLI's saved history by default. `persistSession: false` disables saving. A CLI-backed `createSession()` carries history across turns when given `persistSession: true` or `resumeSessionId`. |
+| Codex app-server, Claude SDK | Default to in-memory conversations. Set `persistSession: true` when creating a conversation you want to reopen. |
+| ACP | Requires the agent to advertise `session/resume` or `session/load`. Set `persistSession: true` to retain history on close. The agent controls history storage and retention. |
+
+`resumeSessionId` enables persistence. Use one worker at a time per saved conversation. `reset()` starts a new conversation and saved history remains available under its previous ID.
+
 ## Reasoning effort
 
 `agent.reasoningEffort` accepts a shared vocabulary across providers:
@@ -463,6 +519,11 @@ So an effort can be supported on `cli` while unsupported on `acp`: `gpt-6-luna` 
 | `agent.transport` | `cli` (default), `app-server` (codex), `acp` (agy, grok, devin), `sdk` (claude). See Persistent sessions |
 | `agent.model` | Model ID passed to the provider. If `default`, `--model` is not passed |
 | `agent.reasoningEffort` | Shared effort vocabulary (`default`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). `default`/omitted sends no effort; unsupported values raise `EffortError`. See Reasoning effort |
+| `agent.sandbox` | `read-only`, `workspace-write`, or `full-access` for Codex and Claude |
+| `agent.writableDirs` | Extra writable paths for `workspace-write` |
+| `env` | Environment overrides for this run or session |
+| `persistSession` | Retain conversation history when supported |
+| `resumeSessionId` | Reopen a saved conversation |
 | `agent.tools` | Opt-in tool use (claude only): `{ allow, permissionMode?, allowedRules? }`. Omitted = no tools. See Tool use |
 | `prompt` | Instructions passed to the Agent CLI |
 | `cwd` | Working directory for this run (overrides `createHeadlessCore({ cwd })`) |
@@ -508,7 +569,7 @@ CLI effort must be omitted or `default`; other values raise `UNSUPPORTED_EFFORT`
 
 | agent | Headless behavior |
 | --- | --- |
-| Codex | `--sandbox read-only` (no file writes). Runs `codex exec --json`; the last agent message is the output and stderr is used only for error messages |
+| Codex | Uses the selected `agent.sandbox` and the `never` approval policy. `codex exec --json` returns the last agent message as output and uses stderr for error messages |
 | Claude Code | `--tools ""` (no tools; text-in/text-out only) with `--output-format stream-json --verbose --include-partial-messages`. The `sdk` transport keeps the same posture: `tools: []` and `permissionMode: "dontAsk"`. `agent.tools` opts in to tools without ever waiting for approval (see Tool use). The prompt is passed after `--` |
 | Agy | `--dangerously-skip-permissions` and `--mode accept-edits` so non-interactive `--print` can run tools and write files (e.g. image generation). `--print-timeout` matches the run `timeoutMs`. Runs `--output-format stream-json` (placed before `--print`, which takes the prompt as its value). If a tool is still auto-denied, Agy may exit 0 with an empty stdout and a stderr notice; that is treated as a failed run. The `acp` transport keeps the same posture: sessions select an edit-capable mode (`accept-edits`/`auto_edit`/`yolo`) and `session/request_permission` is auto-approved. |
 | Grok | No special sandbox flags (`grok --single` headless runs never pause for tool prompts). Runs `--output-format streaming-messages-json --include-partial-messages`. The `acp` transport keeps the same posture: `grok agent` runs with `--always-approve` and `session/request_permission` is auto-approved |
@@ -575,7 +636,7 @@ node dist/cli.js models inspect        # inspects all providers and prints JSON 
 
 ## Limitations
 
-- Does not include database persistence or a Web API server; session conversations live only inside the running agent process and are dropped on `reset()`/`close()`/process exit
+- The selected provider and transport manage conversation history.
 - Automatic retries are not performed. Implement in `onFallback` if needed
 - Provider-specific authentication, billing, and rate limits depend on the settings of each CLI
 - The Agent CLI may read and write local files

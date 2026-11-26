@@ -190,7 +190,7 @@ const codex = await headless.getUsageLimits({ agent: "codex" });
 | `claude` | `sdk` | Claude Agent SDK の streaming input query（`@anthropic-ai/claude-agent-sdk`） |
 | 任意 | `cli`（デフォルト） | `run()` ごとの one-shot spawn |
 
-同一の provider / transport / binary を使う session は 1 つの OS プロセスを共有し、各 session は独立した会話（codex では thread、agy / devin では ACP session）を持ちます。同一 session への `run()` は直列化され、別 session 同士は並行実行できます。最後の session が `close()` されるとプロセスは終了します。
+Codex app-server と ACP は、provider、実行ファイル、環境変数が同じセッション間でプロセスを共有します。Codex の再開時は指定した実行設定を適用するため、新しいプロセスを使います。同一セッションの `run()` は順番に実行し、別セッションは並行実行できます。
 
 ```ts
 const session = await headless.createSession({
@@ -245,7 +245,7 @@ await claude.close();
 await headless.shutdown();
 ```
 
-`session.run()` は `prompt`、`signal`（`AbortSignal`）、`timeoutMs`、`onProgress` を受け付け、`headless.run()` と同じ progress event を返します。abort / timeout はリモート側の turn をキャンセルするため（`turn/interrupt` / `session/cancel`）、session は再利用可能なままです。権限 posture は各 provider の CLI 経路と同等です: codex の thread は `sandbox: "read-only"` + `approvalPolicy: "never"` で動き（approval request は自動で拒否）、devin session は回答専用の `ask` モードを選択し permission request はデフォルトで拒否、grok session は `grok agent --always-approve` で動き（`grok --single` の headless 実行がツールの確認で停止しないのと同等）し permission request を自動承認、agy session は server が提示する中で最も強い編集 mode（`accept-edits` / `auto_edit` / `yolo` — build ごとに名称が異なる）を選択し、permission request を自動承認します（`agy --print --dangerously-skip-permissions` と同等）。
+`session.run()` は `prompt`、`signal`（`AbortSignal`）、`timeoutMs`、`onProgress` を受け付け、`headless.run()` と同じ progress event を返します。abort / timeout はリモート側の turn をキャンセルするため（`turn/interrupt` / `session/cancel`）、session は再利用可能なままです。権限は各 provider の CLI 経路と同等です。Codex の thread は `agent.sandbox`（既定は `read-only`）と `approvalPolicy: "never"` で動きます。Devin session は回答専用の `ask` モードを選択し、権限リクエストを既定で拒否します。Grok session は `grok agent --always-approve` で動き、権限リクエストを自動承認します。Agy session は server が提示する中で最も強い編集モード（build に応じて `accept-edits` / `auto_edit` / `yolo`）を選択し、権限リクエストを自動承認します。
 
 #### Claude Agent SDK（`sdk`）
 
@@ -255,7 +255,7 @@ claude の `sdk` transport は [`@anthropic-ai/claude-agent-sdk`](https://www.np
 npm install @anthropic-ai/claude-agent-sdk
 ```
 
-他の常駐 transport と異なり、`sdk` session は session ごとに Claude Code プロセス（会話ごとに 1 つの SDK query）を持ちます。`reset()` は query を作り直し、session id も変わります。認証は SDK / Claude Code の規則に従います（`ANTHROPIC_API_KEY`、または既存の Claude Code ログイン）。headless posture は claude の `cli` 経路（`--tools ""`）と同じで、built-in tool は無効（`tools: []`）、`permissionMode: "dontAsk"` で事前許可のない操作は拒否、`persistSession: false` で会話はメモリ上にのみ保持します（ツールを有効にする場合はツール使用（claude）参照）。`CLAUDE_SDK_BIN` にインストール済みの `claude` を指定すると、SDK 同梱の実行ファイルの代わりにそれを使います（`pathToClaudeCodeExecutable`）。`setModel()` は query の `setModel()` を呼び、effort は `applyFlagSettings({ effortLevel })` で適用します。`default` を渡すとそれぞれの上書きを解除します。`getAvailableModels()` は SDK の `supportedModels()` を返し、effort は送信前に各 model の `supportedEffortLevels` で検証されます。
+他の常駐 transport と異なり、`sdk` session は session ごとに Claude Code プロセス（会話ごとに 1 つの SDK query）を持ちます。`reset()` は query を作り直し、session id も変わります。認証は SDK / Claude Code の規則に従います（`ANTHROPIC_API_KEY`、または既存の Claude Code ログイン）。headless posture は claude の `cli` 経路（`--tools ""`）と同じで、built-in tool は無効（`tools: []`）、`permissionMode: "dontAsk"` で事前許可のない操作は拒否、既定の `persistSession: false` では会話をメモリ上に保持します（ツールを有効にする場合はツール使用（claude）参照）。`CLAUDE_SDK_BIN` にインストール済みの `claude` を指定すると、SDK 同梱の実行ファイルの代わりにそれを使います（`pathToClaudeCodeExecutable`）。`setModel()` は query の `setModel()` を呼び、effort は `applyFlagSettings({ effortLevel })` で適用します。`default` を渡すとそれぞれの上書きを解除します。`getAvailableModels()` は SDK の `supportedModels()` を返し、effort は送信前に各 model の `supportedEffortLevels` で検証されます。
 
 agy の `acp` transport は `agy` CLI ではなく、独立バイナリの `agy_acp_server`（ACP レジストリの `antigravity-acp`）を起動します。`AGY_ACP_BIN`、または PATH 上の `agy_acp_server` / `agy_acp_server.par`（Windows は `agy_acp_server.exe`）から解決されます。model と reasoning effort は session の ACP config option 経由で適用されます: level 埋め込み variant id（`gemini-3-8-flash-low`）が advertise されていればそれを選択し、それ以外の flag 範囲内の level は session の effort 系 option（`effort`、`thought_level` など）へ送ります。
 
@@ -308,6 +308,8 @@ devin の ACP session では、`model` config option が thinking level 埋め�
 | `toolUse.title` | 人が読む 1 行の説明（例: `git status`、`src/index.ts`、検索クエリ）。最大 `TOOL_TITLE_LIMIT`（200）文字 |
 | `toolUse.locations` | 読んだ・変更したファイル: `{ path, line? }[]` |
 | `toolUse.output` | 結果のテキスト。`TOOL_OUTPUT_LIMIT`（8192）文字で切り詰め |
+| `sessionId` | `completed` イベントに付くプロバイダーの会話 ID。報告がある場合に設定される |
+| `usage` | `completed` イベントに付くトークン数や USD コスト。Codex は会話累計を `scope: "session"` で返す。Claude のトークン数はターン単位で、累計コストには `costScope: "session"` が付く。内訳は transport の報告に従う |
 | `plan` | 作業計画。毎回、全体のスナップショット: `{ content, status: "pending" \| "in_progress" \| "completed", priority? }[]` |
 
 ```ts
@@ -403,6 +405,60 @@ const output = await headless.run({
 - claude 以外の provider に `agent.tools` を渡すと `ToolsError`（`UNSUPPORTED_TOOLS`）、形式が不正なら `INVALID_TOOLS` になります。どちらも `onFallback` には回りません。
 - ツールを使う実行はテキスト回答より時間がかかるため、`timeoutMs` を長めにしてください。
 
+## サンドボックスと追加の書き込み先
+
+Codex（`cli`、`app-server`）と Claude（`cli`、`sdk`）で `agent.sandbox` を指定できます。省略時は各 transport の既定動作が適用されます。Codex の既定値は `read-only` で、全モードの承認ポリシーは `never` です。
+
+| モード | Codex | Claude |
+| --- | --- | --- |
+| `read-only` | ファイルシステムを読み取り専用にする | `dontAsk` で Read、Grep、Glob を許可する |
+| `workspace-write` | 作業領域と追加ディレクトリへの書き込みを許可する | `acceptEdits` でファイル編集を許可し、Bash は Claude Code の OS サンドボックス内で実行する |
+| `full-access` | `danger-full-access` を指定する | Bash サンドボックスを無効にし、既定のツールを `bypassPermissions` で実行する |
+
+Claude の制限付きモードでは使える組み込みツールを絞り、厳格な MCP 設定を使います。`agent.tools.allow` でツールをさらに絞れます。`workspace-write` には OS サンドボックスが必要です。プロバイダーの管理ポリシーとファイル保護も適用されます。他の provider に明示的なモードを渡すと `UNSUPPORTED_SANDBOX`、不正な値や設定の衝突は `INVALID_SANDBOX` になります。
+
+`workspace-write` の `agent.writableDirs` は絶対パスと `cwd` からの相対パスに対応します。Git worktree でエージェントが Git の管理情報を更新する場合は、該当する管理ディレクトリを追加します。
+
+```ts
+await headless.run({
+  agent: { provider: "codex", sandbox: "workspace-write", writableDirs: [gitCommonDir] },
+  cwd: worktreePath,
+  env: { JOB_ID: jobId },
+  prompt: "失敗しているテストを修正し、再実行してください。"
+});
+```
+
+## ジョブごとの環境変数と会話履歴
+
+`run()` と `createSession()` の `env` は、Core の `env`（未設定なら `process.env`）をキー単位で上書きします。値に `undefined` を指定したキーは渡しません。
+
+`persistSession: true` を指定すると、対応する transport で履歴を保存できます。`completed` イベントの `sessionId` または `session.id` を記録し、同じ provider、transport、作業ディレクトリ、履歴の保存先を使って `resumeSessionId` で再開します。
+
+```ts
+const agent = { provider: "codex", transport: "app-server" } as const;
+let sessionId: string | undefined;
+await headless.run({
+  agent, cwd, persistSession: true, prompt: "失敗しているテストの原因を調べてください。",
+  onProgress(event) {
+    if (event.state === "completed") sessionId = event.sessionId;
+  }
+});
+
+if (sessionId) {
+  await headless.run({
+    agent, cwd, resumeSessionId: sessionId, prompt: "先ほどの修正案を実装してください。"
+  });
+}
+```
+
+| Transport | 履歴の保存と再開 |
+| --- | --- |
+| Codex CLI、Claude CLI | 既定で CLI に履歴を保存します。`persistSession: false` で保存を無効にできます。`createSession()` に `persistSession: true` または `resumeSessionId` を渡すと、次のターンに会話を引き継ぎます。 |
+| Codex app-server、Claude SDK | 既定ではメモリ上に履歴を保持します。再開したい会話は開始時に `persistSession: true` を指定します。 |
+| ACP | エージェントが `session/resume` または `session/load` を通知する場合に対応します。`persistSession: true` でクローズ後にも履歴を残します。保存先と保持期間はエージェントが決めます。 |
+
+`resumeSessionId` を指定すると履歴保存も有効になります。同じ会話は一度に一つのワーカーで操作してください。`reset()` で新しい会話を開始でき、保存済みの履歴は以前の ID で再開できます。
+
 ## Reasoning effort
 
 `agent.reasoningEffort` は全 provider 共通の語彙を受け付けます:
@@ -463,6 +519,11 @@ devin の capability は transport ごとに読み取られ、両者は一致し
 | `agent.transport` | `cli`（デフォルト）、`app-server`（codex）、`acp`（agy、grok、devin）、`sdk`（claude）。Persistent sessions 参照 |
 | `agent.model` | provider に渡す model id。`default` の場合は `--model` を渡さない |
 | `agent.reasoningEffort` | 共通 effort 語彙（`default`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`）。`default` / 未指定は effort を送らない。非対応値は `EffortError`。Reasoning effort 参照 |
+| `agent.sandbox` | Codex、Claude の `read-only`、`workspace-write`、`full-access` |
+| `agent.writableDirs` | `workspace-write` の追加書き込み先 |
+| `env` | 実行またはセッションごとの環境変数の上書き |
+| `persistSession` | 対応する transport で会話履歴を保存する |
+| `resumeSessionId` | 保存済みの会話 ID を指定して再開する |
 | `agent.tools` | ツール使用のオプトイン（claude のみ）: `{ allow, permissionMode?, allowedRules? }`。未指定ならツールなし。ツール使用（claude）参照 |
 | `prompt` | Agent CLI に渡す指示 |
 | `cwd` | この実行の作業ディレクトリ（`createHeadlessCore({ cwd })` を上書き） |
@@ -508,7 +569,7 @@ CLI の effort は省略または `default` のみで、明示指定は `UNSUPPO
 
 | agent | Headless 時の挙動 |
 | --- | --- |
-| Codex | `--sandbox read-only`（ファイル書き込み不可）。`codex exec --json` で実行し、最後のエージェントメッセージを出力にする。stderr はエラーメッセージにだけ使う |
+| Codex | `agent.sandbox` で選択したモードと、承認ポリシー `never` を使用する。`codex exec --json` では最後のエージェントメッセージを出力にし、stderr はエラーメッセージに使う |
 | Claude Code | `--tools ""`（ツール無効・テキスト入出力のみ）と `--output-format stream-json --verbose --include-partial-messages`。`sdk` transport も同じ posture（`tools: []` と `permissionMode: "dontAsk"`）。`agent.tools` でツールを有効にでき、その場合も許可待ちで止まらない（ツール使用（claude）参照）。prompt は `--` の後に渡す |
 | Agy | 非対話の `--print` でもツール実行とファイル書き込み（画像生成など）ができるよう、`--dangerously-skip-permissions` と `--mode accept-edits` を付与する。`--print-timeout` は実行の `timeoutMs` に合わせる。`--output-format stream-json` で実行する（`--print` は prompt を値として受け取るので、その前に置く）。ツールがそれでも自動拒否された場合、Agy は stdout 空のまま exit 0 で stderr に通知を出すことがあり、そのときは失敗として扱う。`acp` transport でも同じ posture を維持する: session は編集可能な mode（`accept-edits` / `auto_edit` / `yolo`）を選択し、`session/request_permission` は自動承認される。 |
 | Grok | 特別な sandbox フラグなし（`grok --single` の headless 実行はツール確認で停止しない）。`--output-format streaming-messages-json --include-partial-messages` で実行する。`acp` transport も同じ posture: `grok agent` を `--always-approve` で起動し、`session/request_permission` は自動承認 |
@@ -575,7 +636,7 @@ node dist/cli.js models inspect        # 全プロバイダーを inspect して
 
 ## Limitations
 
-- DB 永続化や Web API server は含みません。session の会話は agent プロセス内にのみ存在し、`reset()` / `close()` / プロセス終了で破棄されます
+- 会話履歴は使用する provider と transport が管理します。
 - retry は自動では行いません。必要な場合は `onFallback` で実装します
 - provider 固有の認証、課金、rate limit は各 CLI の設定に依存します
 - Agent CLI がローカルファイルを読み書きする可能性があります
