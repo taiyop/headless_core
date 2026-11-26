@@ -163,7 +163,13 @@ export class JsonRpcPeer {
       return;
     }
     if (method) {
-      this.notificationHandler?.(method, message.params);
+      // Let a preceding response's awaiter install its turn state before
+      // dispatching notifications from the same stdout chunk.
+      queueMicrotask(() => {
+        if (!this.closed) {
+          this.notificationHandler?.(method, message.params);
+        }
+      });
       return;
     }
     if (hasId) {
